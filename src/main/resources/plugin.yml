@@ -1,0 +1,16 @@
+name: GLBBox
+version: '${version}'
+main: dev.glbbox.GlbBoxPlugin
+api-version: '1.21'
+description: Per-player perspective-projected GLB animation inside a 3x3x3 box built from invisible item frames and transparent maps.
+authors: [GLBBox]
+commands:
+  glbbox:
+    description: GLBBox management command
+    usage: /<command> help
+    aliases: [gbox, glb]
+    permission: glbbox.admin
+permissions:
+  glbbox.admin:
+    description: Allows managing GLBBox boxes
+    default: op

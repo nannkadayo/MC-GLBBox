@@ -1,0 +1,14 @@
+# Normalise line endings in the repository; check out as the platform expects.
+* text=auto
+
+# Scripts that must keep their line endings on every platform.
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files.
+*.png binary
+*.jpg binary
+*.glb binary
+*.jar binary

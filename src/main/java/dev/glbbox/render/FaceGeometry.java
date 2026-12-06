@@ -1,0 +1,147 @@
+package dev.glbbox.render;
+
+/**
+ * Geometry of the six "windows" of a box of sx*sy*sz blocks. Everything is expressed in box-local coordinates
+ * where the volume spans [0,sx]x[0,sy]x[0,sz]. Each face is a plane PLANE_OFFSET outside the volume, holding
+ * cols*rows maps; pixel (X,Y) of the face maps to O + R*(X/128) + Dn*(Y/128).
+ */
+public final class FaceGeometry {
+    /** Distance of the rendered map plane from the supporting block surface (invisible frames draw it flush). */
+    public static double PLANE_OFFSET = 0.0078125;
+    public static final int FACES = 6;
+    public static final int MAP = 128;
+    public static final int MAX_SIZE = 8;
+
+    /** Config-driven orientation correction per face (north, south, west, east, down, up). */
+    private static final int[] ORI_ROT = new int[FACES];
+    private static final boolean[] ORI_MIRROR = new boolean[FACES];
+
+    public final int index;
+    public final String name;
+    /** Outward direction == direction the item frames face. */
+    public final int dx, dy, dz;
+    public final int[] size;
+    /** R (map column direction), Dn (map row direction), n (inward normal): axis index and sign. */
+    public int rAxis, rSign, cAxis, cSign;
+    public final int nAxis, nSign;
+    public int rotate;
+    public boolean mirror;
+    /** Maps across (along R) and down (along Dn). */
+    public int cols, rows;
+    private final int[] baseR, baseDn;
+    /** Top-left corner of the face on the map plane, box-local. */
+    public final double[] origin = new double[3];
+
+    private FaceGeometry(int index, String name, int[] size, int dx, int dy, int dz, int[] r, int[] dn) {
+        this.index = index;
+        this.name = name;
+        this.size = size.clone();
+        this.dx = dx; this.dy = dy; this.dz = dz;
+        baseR = r.clone();
+        baseDn = dn.clone();
+        int[] n = {-dx, -dy, -dz};
+        nAxis = axisOf(n); nSign = signOf(n);
+        rotate = ORI_ROT[index];
+        mirror = ORI_MIRROR[index];
+        recompute();
+    }
+
+    private static int axisOf(int[] v) {
+        return v[0] != 0 ? 0 : v[1] != 0 ? 1 : 2;
+    }
+
+    private static int signOf(int[] v) {
+        return v[0] != 0 ? v[0] : v[1] != 0 ? v[1] : v[2];
+    }
+
+    private static int[] neg(int[] v) {
+        return new int[]{-v[0], -v[1], -v[2]};
+    }
+
+    void recompute() {
+        int[] r = baseR.clone(), dn = baseDn.clone();
+        if (mirror) r = neg(r);
+        for (int k = 0; k < (rotate & 3); k++) {
+            int[] nr = dn;
+            dn = neg(r);
+            r = nr;
+        }
+        rAxis = axisOf(r); rSign = signOf(r);
+        cAxis = axisOf(dn); cSign = signOf(dn);
+        cols = size[rAxis];
+        rows = size[cAxis];
+        double[] pc = {size[0] / 2.0 + dx * (size[0] / 2.0 + PLANE_OFFSET),
+                size[1] / 2.0 + dy * (size[1] / 2.0 + PLANE_OFFSET),
+                size[2] / 2.0 + dz * (size[2] / 2.0 + PLANE_OFFSET)};
+        double[] o = pc.clone();
+        o[rAxis] -= rSign * cols / 2.0;
+        o[cAxis] -= cSign * rows / 2.0;
+        System.arraycopy(o, 0, origin, 0, 3);
+    }
+
+    public int tiles() { return cols * rows; }
+    public int pxW() { return cols * MAP; }
+    public int pxH() { return rows * MAP; }
+
+    /** Box-local centre of tile (tc, tr) on the map plane. */
+    public double[] tileCenter(int tc, int tr) {
+        double[] p = origin.clone();
+        p[rAxis] += rSign * (tc + 0.5);
+        p[cAxis] += cSign * (tr + 0.5);
+        return p;
+    }
+
+    /** Block (relative to the volume's min corner) holding the item frame for tile (tc, tr). */
+    public int[] frameCell(int tc, int tr) {
+        double[] p = tileCenter(tc, tr);
+        double off = 0.5 - PLANE_OFFSET;
+        return new int[]{
+                (int) Math.floor(p[0] + dx * off),
+                (int) Math.floor(p[1] + dy * off),
+                (int) Math.floor(p[2] + dz * off)};
+    }
+
+    // ------------------------------------------------------------------ factory / globals
+
+    /** The six faces of a box of the given size, using the current orientation/plane-offset settings. */
+    public static FaceGeometry[] create(int sx, int sy, int sz) {
+        int[] s = {sx, sy, sz};
+        return new FaceGeometry[]{
+                new FaceGeometry(0, "north", s, 0, 0, -1, new int[]{-1, 0, 0}, new int[]{0, -1, 0}),
+                new FaceGeometry(1, "south", s, 0, 0, 1, new int[]{1, 0, 0}, new int[]{0, -1, 0}),
+                new FaceGeometry(2, "west", s, -1, 0, 0, new int[]{0, 0, 1}, new int[]{0, -1, 0}),
+                new FaceGeometry(3, "east", s, 1, 0, 0, new int[]{0, 0, -1}, new int[]{0, -1, 0}),
+                new FaceGeometry(4, "down", s, 0, -1, 0, new int[]{1, 0, 0}, new int[]{0, 0, -1}),
+                new FaceGeometry(5, "up", s, 0, 1, 0, new int[]{1, 0, 0}, new int[]{0, 0, 1}),
+        };
+    }
+
+    /** Default 3x3x3 geometry (tests, offline renderer). */
+    public static final FaceGeometry[] ALL = create(3, 3, 3);
+
+    /** Cumulative map-index offset of each face (length FACES+1); last entry = total map count. */
+    public static int[] faceBase(FaceGeometry[] g) {
+        int[] b = new int[g.length + 1];
+        for (int i = 0; i < g.length; i++) b[i + 1] = b[i] + g[i].tiles();
+        return b;
+    }
+
+    public static int mapCount(int sx, int sy, int sz) {
+        return 2 * (sx * sy + sy * sz + sx * sz);
+    }
+
+    /** Overrides the map orientation of one face (use when /glbbox debug shows it rotated or mirrored). */
+    public static void setOrientation(int face, int rotate, boolean mirror) {
+        ORI_ROT[face] = rotate & 3;
+        ORI_MIRROR[face] = mirror;
+        FaceGeometry f = ALL[face];
+        f.rotate = rotate & 3;
+        f.mirror = mirror;
+        f.recompute();
+    }
+
+    public static void setPlaneOffset(double off) {
+        PLANE_OFFSET = off;
+        for (FaceGeometry f : ALL) f.recompute();
+    }
+}

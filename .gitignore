@@ -1,0 +1,26 @@
+# Gradle
+.gradle/
+build/
+
+# Python
+__pycache__/
+*.pyc
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# Local JDK, test servers and MMD assets (do not commit)
+jdk/
+srv/
+*.pmx
+*.vmd
+*.pmd
+
+# OS
+.DS_Store
+Thumbs.db

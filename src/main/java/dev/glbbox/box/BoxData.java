@@ -1,0 +1,130 @@
+package dev.glbbox.box;
+
+import org.bukkit.configuration.ConfigurationSection;
+
+import java.util.List;
+import java.util.UUID;
+
+/** Persistent definition of a box (stored in boxes.yml). */
+public final class BoxData {
+
+    public String name;
+    public UUID worldId;
+    public String worldName;
+    /** Min corner of the display volume. */
+    public int ix, iy, iz;
+    /** Volume size in blocks (1..8 each). */
+    public int sx = 3, sy = 3, sz = 3;
+    public String material = "GLASS";
+    /** Map ids of the 54 tiles; -1 = not created yet (0 is a valid id). */
+    public int[] mapIds = newIds(54);
+
+    public String model;
+    /** null = first animation (if any), "none" = static pose. */
+    public String anim;
+    public boolean playing = true;
+    public boolean loop = true;
+    public double speed = 1.0;
+    public double baseTime = 0;
+
+    /** anim | static | none */
+    public String fit = "anim";
+    public double fitSize = 2.4;
+    public double scale = 1.0;
+    public double offX, offY, offZ;
+    public double yaw, pitch, roll;
+    /** center | ground */
+    public String align = "center";
+
+    /** 0 = config default. */
+    public int ss = 0;
+    public double dither = 1.0;
+    /** 0 = config default. */
+    public int fps = 0;
+    /** -1 = transparent, otherwise 0xRRGGBB. */
+    public int background = -1;
+    public boolean debug = false;
+
+    public static int[] newIds(int n) {
+        int[] a = new int[n];
+        java.util.Arrays.fill(a, -1);
+        return a;
+    }
+
+    public int mapCount() {
+        return dev.glbbox.render.FaceGeometry.mapCount(sx, sy, sz);
+    }
+
+    public void save(ConfigurationSection s) {
+        s.set("world-id", worldId.toString());
+        s.set("world", worldName);
+        s.set("x", ix);
+        s.set("y", iy);
+        s.set("z", iz);
+        s.set("size", List.of(sx, sy, sz));
+        s.set("material", material);
+        s.set("maps", java.util.Arrays.stream(mapIds).boxed().toList());
+        s.set("model", model);
+        s.set("anim", anim);
+        s.set("playing", playing);
+        s.set("loop", loop);
+        s.set("speed", speed);
+        s.set("base-time", baseTime);
+        s.set("fit", fit);
+        s.set("fit-size", fitSize);
+        s.set("scale", scale);
+        s.set("offset", List.of(offX, offY, offZ));
+        s.set("rotation", List.of(yaw, pitch, roll));
+        s.set("align", align);
+        s.set("ss", ss);
+        s.set("dither", dither);
+        s.set("fps", fps);
+        s.set("background", background);
+        s.set("debug", debug);
+    }
+
+    public static BoxData load(String name, ConfigurationSection s) {
+        BoxData d = new BoxData();
+        d.name = name;
+        String wid = s.getString("world-id");
+        try {
+            d.worldId = wid == null ? null : UUID.fromString(wid);
+        } catch (IllegalArgumentException e) {
+            d.worldId = null;
+        }
+        d.worldName = s.getString("world");
+        d.ix = s.getInt("x");
+        d.iy = s.getInt("y");
+        d.iz = s.getInt("z");
+        List<Integer> size = s.getIntegerList("size");
+        if (size.size() == 3) {
+            d.sx = Math.max(1, Math.min(8, size.get(0)));
+            d.sy = Math.max(1, Math.min(8, size.get(1)));
+            d.sz = Math.max(1, Math.min(8, size.get(2)));
+        }
+        d.mapIds = newIds(d.mapCount());
+        d.material = s.getString("material", "GLASS");
+        List<Integer> maps = s.getIntegerList("maps");
+        for (int i = 0; i < d.mapIds.length && i < maps.size(); i++) d.mapIds[i] = maps.get(i);
+        d.model = s.getString("model");
+        d.anim = s.getString("anim");
+        d.playing = s.getBoolean("playing", true);
+        d.loop = s.getBoolean("loop", true);
+        d.speed = s.getDouble("speed", 1.0);
+        d.baseTime = s.getDouble("base-time", 0);
+        d.fit = s.getString("fit", "anim");
+        d.fitSize = s.getDouble("fit-size", 2.4);
+        d.scale = s.getDouble("scale", 1.0);
+        List<Double> off = s.getDoubleList("offset");
+        if (off.size() == 3) { d.offX = off.get(0); d.offY = off.get(1); d.offZ = off.get(2); }
+        List<Double> rot = s.getDoubleList("rotation");
+        if (rot.size() == 3) { d.yaw = rot.get(0); d.pitch = rot.get(1); d.roll = rot.get(2); }
+        d.align = s.getString("align", "center");
+        d.ss = s.getInt("ss", 0);
+        d.dither = s.getDouble("dither", 1.0);
+        d.fps = s.getInt("fps", 0);
+        d.background = s.getInt("background", -1);
+        d.debug = s.getBoolean("debug", false);
+        return d;
+    }
+}

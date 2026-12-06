@@ -1,0 +1,81 @@
+# GLBBox configuration
+
+render:
+  # Render worker threads. 0 = automatic (half of the CPU cores, max 8).
+  threads: 0
+  # Maximum animation/projection updates per second (1-60). Above 20 the viewer's eye is extrapolated between
+  # the 20 Hz position updates, which removes most of the jitter while moving (costs CPU and bandwidth).
+  fps: 30
+  # Players closer than this to a box (in blocks) get their own projection.
+  # Item frames are only tracked by clients within the server's entity-tracking range (default 32 for "misc").
+  view-distance: 30
+  # Maps outside this cone (half angle, degrees) around the player's view direction are not re-rendered.
+  view-cone-degrees: 105
+  # Supersampling per axis (1-4). 2 = 4 samples per map pixel. Higher = smoother edges/textures, slower.
+  supersampling: 2
+  # While the viewer moves faster than motion-speed (blocks/s), render with at most this many samples per axis
+  # (1 = no supersampling): moving images need less detail and updating more often hides latency. The full
+  # quality image is rendered again as soon as the viewer slows down. 0 = disabled.
+  motion-supersampling: 1
+  motion-speed: 1.5
+  # Share of a map pixel that must be covered by the model for it to be opaque (maps have no partial alpha).
+  edge-threshold: 0.5
+  # Texture mip bias. Negative = sharper, positive = smoother.
+  mip-bias: 0.0
+  # Textures larger than this are downscaled when loading.
+  max-texture-size: 2048
+  # Safety cap for the Player#sendMap fallback path (packets are always diffed to the changed rectangle).
+  max-sends-per-tick: 40
+  # Every N ticks all visible maps are re-sent in full, repairing anything vanilla may have reset.
+  full-refresh-ticks: 40
+  # Highest map base colour id used (61 = every vanilla colour; lower to restrict the palette).
+  palette-max-base: 61
+  # Ordered dithering. Strength ramps from near to far with the viewer's distance:
+  # up close dithering noise looks coarse, far away it hides colour banding.
+  dither:
+    near-distance: 1.5
+    far-distance: 6.0
+    near-strength: 0.10
+    far-strength: 0.65
+  # Eye-position extrapolation to hide latency. The Minecraft camera lags the last received position by
+  # ~1 tick, so the right base lead is slightly NEGATIVE (ping is added on top when ping-compensation is on).
+  # Tune live with "/glbbox predict <ticks>": walk straight at constant speed; the model must not drift
+  # (too high = it runs ahead of you, too low = it lags behind).
+  prediction:
+    enabled: true
+    ticks: -0.34
+    ping-compensation: true
+    max-ticks: 5.0
+    # Offset for the exact packet-timeline estimate (used when the packet tap is active). 0 = exact.
+    # Tune live with "/glbbox predict tap <ticks>": positive = content moves ahead, negative = behind.
+    tap-offset-ticks: 0.0
+  # Reduce the update rate for distant viewers (nearest viewer decides).
+  fps-lod:
+    - {distance: 24.0, divisor: 2}
+    - {distance: 40.0, divisor: 4}
+
+lighting:
+  ambient-sky: 0.50
+  ambient-ground: 0.28
+  key: 0.62
+  headlight: 0.18
+  specular: 0.35
+  specular-enabled: true
+  exposure: 1.0
+  # Direction towards the key light in world axes (+x east, +y up, +z south).
+  light-direction: [-0.45, 0.80, -0.40]
+
+frames:
+  # Distance of the displayed map plane from the box surface. Invisible item frames draw the map flush with the wall (1/128 block).
+  plane-offset: 0.0078125
+  # Orientation correction per face. Use "/glbbox debug <box>" to check: every face must show its letter
+  # (N S W E D U) upright and readable, the arrow pointing up, and the small black square at the top-left of
+  # each tile. If a face is rotated/mirrored, set rotate (quarter turns, 0-3) / mirror here, run
+  # "/glbbox reload" and then "/glbbox refresh <box>" so the maps are re-assigned to the right frames.
+  orientation:
+    north: {rotate: 0, mirror: false}
+    south: {rotate: 0, mirror: false}
+    west: {rotate: 0, mirror: false}
+    east: {rotate: 0, mirror: false}
+    down: {rotate: 0, mirror: false}
+    up: {rotate: 0, mirror: false}
