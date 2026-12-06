@@ -203,3 +203,11 @@ docs/       explanations and sample images
 
 Not set yet. Add a `LICENSE` file before publishing.
 Respect the terms of use of any GLB / MMD assets you load.
+
+## About Predecessors
+
+This project was inspired by the earlier work of those who have explored showing 3D visuals in Minecraft with maps and item frames.
+It is made with respect for their work.
+
+If you have any concerns or if anything bothers you, please contact me on [X (@sns_oisii)](https://x.com/sns_oisii).
+I will look into it and respond sincerely.
