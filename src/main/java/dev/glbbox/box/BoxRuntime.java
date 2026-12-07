@@ -632,15 +632,15 @@ public final class BoxRuntime {
                         }
                         continue;
                     }
-                    final long wanted = fv.visibleTiles(e.lx, e.ly, e.lz, cone);
-                    if (wanted == 0) continue;
-                    tileCount[0] += Long.bitCount(wanted);
+                    final boolean[] wanted = fv.visibleTiles(e.lx, e.ly, e.lz, cone);
+                    if (wanted == null) continue;
+                    for (boolean w : wanted) if (w) tileCount[0]++;
                     faceTasks.add(ForkJoinTask.adapt(() -> {
                         fv.project(st.soup);
                         fv.bin(st.soup, wanted);
                         List<ForkJoinTask<?>> tiles = new ArrayList<>(16);
                         for (int tile = 0; tile < g.tiles(); tile++) {
-                            if ((wanted & (1L << tile)) == 0) continue;
+                            if (!wanted[tile]) continue;
                             final int tl = tile;
                             tiles.add(ForkJoinTask.adapt(() -> {
                                 TileRenderer tr = TILE.get();

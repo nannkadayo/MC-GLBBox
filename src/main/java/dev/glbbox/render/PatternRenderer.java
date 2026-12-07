@@ -25,10 +25,10 @@ public final class PatternRenderer {
             {0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110},
     };
     private static final String[] LETTER = {"N", "S", "W", "E", "D", "U"};
-    private static final java.util.Map<Integer, byte[]> CACHE = new java.util.HashMap<>();
+    private static final java.util.Map<Long, byte[]> CACHE = new java.util.HashMap<>();
 
     public static synchronized byte[] tile(int face, int tile) {
-        return CACHE.computeIfAbsent(face * 4096 + tile, k -> draw(face, tile));
+        return CACHE.computeIfAbsent(((long) face << 32) | tile, k -> draw(face, tile));
     }
 
     private static byte[] draw(int face, int tile) {

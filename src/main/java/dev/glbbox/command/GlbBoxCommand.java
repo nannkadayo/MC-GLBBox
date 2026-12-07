@@ -51,7 +51,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
     private void help(CommandSender s) {
         head(s, "=== GLBBox ===");
         String[] lines = {
-                "/glbbox create <名前> [ブロック|air] [size:幅x高x奥|size:N] [x y z [ワールド]]  箱と額縁を作成(既定3x3x3、最大8、視線の先に設置)",
+                "/glbbox create <名前> [ブロック|air] [size:幅x高x奥|size:N] [x y z [ワールド]]  箱と額縁を作成(既定3x3x3、上限なし、視線の先に設置)",
                 "/glbbox resize <名前> <幅> <高さ> <奥行>   箱の大きさを後から変更 (1つだけ指定すると立方体)",
                 "/glbbox ground <名前> [補正]            足を床に接地 (補正: +で浮かす / -で沈める、ブロック単位)",
                 "/glbbox model <名前> <ファイル|none>   plugins/GLBBox/models/ のGLBを割り当て",

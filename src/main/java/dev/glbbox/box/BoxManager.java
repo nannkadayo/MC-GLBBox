@@ -110,23 +110,25 @@ public final class BoxManager {
         return n != null && NAME.matcher(n).matches();
     }
 
-    private static int checkSize(int v, String axis) {
-        if (v < 1 || v > FaceGeometry.MAX_SIZE) {
-            throw new IllegalArgumentException("大きさ(" + axis + ")は 1〜" + FaceGeometry.MAX_SIZE + " ブロックにしてください");
-        }
-        return v;
+    /** Sizes only need to be positive; the one hard bound is that the map count must fit an int array. */
+    private static void checkSize(int sx, int sy, int sz) {
+        if (sx < 1) throw new IllegalArgumentException("大きさ(幅)は 1 以上にしてください");
+        if (sy < 1) throw new IllegalArgumentException("大きさ(高さ)は 1 以上にしてください");
+        if (sz < 1) throw new IllegalArgumentException("大きさ(奥行)は 1 以上にしてください");
+        FaceGeometry.mapCount(sx, sy, sz);
     }
 
     private void checkPlacement(World w, BoxRuntime self, int ix, int iy, int iz, int sx, int sy, int sz) {
-        if (iy < w.getMinHeight() + 1 || iy + sy + 1 > w.getMaxHeight()) throw new IllegalArgumentException("高さが範囲外です");
+        // long arithmetic: sizes are unbounded, so int sums could overflow and slip past these checks
+        if (iy < w.getMinHeight() + 1 || (long) iy + sy + 1 > w.getMaxHeight()) throw new IllegalArgumentException("高さが範囲外です (この高さのワールドには収まりません)");
         for (BoxRuntime o : boxes.values()) {
             if (o == self) continue;
             BoxData od = o.data;
             // frames stick out one block on every side, so keep one block of clearance
             if (od.worldId != null && od.worldId.equals(w.getUID())
-                    && ix - 1 <= od.ix + od.sx && od.ix - 1 <= ix + sx
-                    && iy - 1 <= od.iy + od.sy && od.iy - 1 <= iy + sy
-                    && iz - 1 <= od.iz + od.sz && od.iz - 1 <= iz + sz) {
+                    && ix - 1L <= (long) od.ix + od.sx && od.ix - 1L <= (long) ix + sx
+                    && iy - 1L <= (long) od.iy + od.sy && od.iy - 1L <= (long) iy + sy
+                    && iz - 1L <= (long) od.iz + od.sz && od.iz - 1L <= (long) iz + sz) {
                 throw new IllegalArgumentException("箱 '" + od.name + "' と重なります（箱同士は2ブロック以上離してください）");
             }
         }
@@ -136,7 +138,7 @@ public final class BoxManager {
     public BoxRuntime create(String name, World w, int ix, int iy, int iz, int sx, int sy, int sz, String materialName) {
         if (!validName(name)) throw new IllegalArgumentException("名前は英数字・_・- の1〜32文字にしてください");
         if (get(name) != null) throw new IllegalArgumentException("同名の箱が既に存在します: " + name);
-        checkSize(sx, "幅"); checkSize(sy, "高さ"); checkSize(sz, "奥行");
+        checkSize(sx, sy, sz);
         Material mat = Material.AIR;
         String matName = "AIR";
         if (materialName != null && !materialName.equalsIgnoreCase("air") && !materialName.equalsIgnoreCase("none")) {
@@ -178,7 +180,7 @@ public final class BoxManager {
         BoxData d = rt.data;
         World w = rt.world();
         if (w == null) throw new IllegalArgumentException("ワールドが読み込まれていません");
-        checkSize(nsx, "幅"); checkSize(nsy, "高さ"); checkSize(nsz, "奥行");
+        checkSize(nsx, nsy, nsz);
         int nix = d.ix + Math.floorDiv(d.sx - nsx, 2), niz = d.iz + Math.floorDiv(d.sz - nsz, 2);
         checkPlacement(w, rt, nix, d.iy, niz, nsx, nsy, nsz);
         rt.clearViewers();

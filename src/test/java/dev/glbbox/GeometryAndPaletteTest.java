@@ -137,6 +137,70 @@ class GeometryAndPaletteTest {
     }
 
     @Test
+    void boxesBeyondEightBlocksBinAndRenderEveryTile() throws Exception {
+        // 20x12x20: the north face has 20x12 = 240 tiles (the old 64-tile bitmask would have broken it)
+        int sx = 20, sy = 12, sz = 20;
+        GlbModel m = GlbLoader.parse(SampleGlb.cubeAndMoon(), null, 512);
+        GlbPose pose = new GlbPose(m);
+        double[] placement = Placement.compute(pose.bounds(m.anims[0], 8), 1.0, -1, true, 0, 0, 0, 0, 0, 0, sx, sy, sz);
+        Soup soup = new Soup(m, sx, sy, sz);
+        pose.evaluate(m.anims[0], 0.0, placement, soup.pos, soup.nrm);
+        soup.build();
+        FaceGeometry[] geo = FaceGeometry.create(sx, sy, sz);
+        assertEquals(240, geo[0].tiles());
+        FaceView all = new FaceView(geo[0]);
+        assertTrue(all.setup(sx / 2.0, sy / 2.0, -30));
+        all.project(soup);
+        all.bin(soup, null);
+        // every listed triangle's projected bounds really overlap the tile it is listed under
+        int listed = 0;
+        for (int k = 0; k < all.tiles; k++) {
+            int tx = k % all.cols, ty = k / all.cols;
+            for (int i = 0; i < all.counts[k]; i++) {
+                int t = all.lists[k][i];
+                float minx = Float.MAX_VALUE, maxx = -Float.MAX_VALUE, miny = Float.MAX_VALUE, maxy = -Float.MAX_VALUE;
+                for (int v = 0; v < 3; v++) {
+                    int vi = soup.tri[t * 3 + v];
+                    minx = Math.min(minx, all.sx[vi]); maxx = Math.max(maxx, all.sx[vi]);
+                    miny = Math.min(miny, all.sy[vi]); maxy = Math.max(maxy, all.sy[vi]);
+                }
+                assertTrue(maxx >= tx * 128f && minx < (tx + 1) * 128f && maxy >= ty * 128f && miny < (ty + 1) * 128f,
+                        "triangle " + t + " listed under tile " + k + " but does not overlap it");
+                listed++;
+            }
+        }
+        assertTrue(listed > 0, "something was binned");
+        // a tile with index >= 64 must be renderable and binned like the rest
+        int high = 0;
+        for (int k = 64; k < all.tiles; k++) high += all.counts[k];
+        assertTrue(high > 0, "tiles with index >= 64 receive triangles");
+
+        // restricting to a subset of tiles yields exactly the same lists for those tiles and nothing elsewhere
+        boolean[] wanted = new boolean[all.tiles];
+        for (int k = 100; k < 130; k++) wanted[k] = true;
+        FaceView sub = new FaceView(geo[0]);
+        assertTrue(sub.setup(sx / 2.0, sy / 2.0, -30));
+        sub.project(soup);
+        sub.bin(soup, wanted);
+        for (int k = 0; k < all.tiles; k++) {
+            if (!wanted[k]) { assertEquals(0, sub.counts[k], "unwanted tile " + k + " must stay empty"); continue; }
+            assertEquals(all.counts[k], sub.counts[k], "tile " + k);
+            for (int i = 0; i < all.counts[k]; i++) assertEquals(all.lists[k][i], sub.lists[k][i]);
+        }
+
+        // visibleTiles hands back flags for an arbitrary number of tiles
+        boolean[] vis = all.visibleTiles(0f, 0f, 1f, Math.toRadians(60));
+        assertTrue(vis != null && vis.length == all.tiles);
+    }
+
+    @Test
+    void mapCountDoesNotOverflowSilently() {
+        assertEquals(2 * (20 * 12 + 12 * 20 + 20 * 20), FaceGeometry.mapCount(20, 12, 20));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> FaceGeometry.mapCount(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE));
+    }
+
+    @Test
     void largeBoxStandsModelOnTheFloorAndRendersIt() throws Exception {
         GlbModel m = GlbLoader.parse(SampleGlb.cubeAndMoon(), null, 512);
         GlbPose pose = new GlbPose(m);
@@ -156,7 +220,7 @@ class GeometryAndPaletteTest {
         FaceView fv = new FaceView(geo[0]);
         assertTrue(fv.setup(3, 2, -6));
         fv.project(soup);
-        fv.bin(soup, -1L);
+        fv.bin(soup, null);
         TileRenderer tr = new TileRenderer(new Palette(61));
         RenderParams rp = new RenderParams();
         int covered = 0;

@@ -33,7 +33,7 @@ public final class Snapshot {
             FaceView fv = new FaceView(g);
             if (!fv.setup(ex, ey, ez)) continue;
             fv.project(soup);
-            fv.bin(soup, g.tiles() >= 64 ? -1L : (1L << g.tiles()) - 1);
+            fv.bin(soup, null);
             byte[][] tiles = new byte[g.tiles()][];
             for (int t = 0; t < g.tiles(); t++) tiles[t] = tr.render(fv, t, soup, rp);
             File f = new File(dir, prefix + "_" + g.name + ".png");

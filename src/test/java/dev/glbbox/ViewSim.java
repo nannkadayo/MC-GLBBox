@@ -46,7 +46,7 @@ public final class ViewSim {
             FaceView fv = new FaceView(g);
             fv.setup(ex, ey, ez);
             fv.project(soup);
-            fv.bin(soup, -1L);
+            fv.bin(soup, null);
             TileRenderer tr = new TileRenderer(pal);
             RenderParams rp = new RenderParams();
             byte[][] tiles = new byte[g.tiles()][];

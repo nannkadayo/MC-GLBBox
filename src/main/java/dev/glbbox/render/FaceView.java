@@ -20,7 +20,8 @@ public final class FaceView {
     public float dE, a, b;
     /** Per-vertex plane coordinates in map pixels, and 1/depth. */
     public float[] sx = new float[0], sy = new float[0], iw = new float[0];
-    public long[] triMask = new long[0];
+    /** Per triangle: inclusive tile rectangle {tx0, ty0, tx1, ty1} it overlaps; tx0 &lt; 0 = culled. */
+    public int[] triRect = new int[0];
     public final int[][] lists;
     public final int[] counts;
 
@@ -79,17 +80,17 @@ public final class FaceView {
     /**
      * Cull (degenerate, back-facing, off-plane) triangles and bin the remainder per tile.
      *
-     * @param wanted bit mask of tiles (tileIndex = row*cols+col) that will actually be rendered
+     * @param wanted tiles (tileIndex = row*cols+col) that will actually be rendered; null = all of them
      */
-    public void bin(Soup s, long wanted) {
+    public void bin(Soup s, boolean[] wanted) {
         int tc = s.tcount;
-        if (triMask.length < tc) triMask = new long[Math.max(tc, triMask.length * 3 / 2)];
+        if (triRect.length < tc * 4) triRect = new int[Math.max(tc * 4, triRect.length * 3 / 2)];
         java.util.Arrays.fill(counts, 0);
         GlbModel.Material[] mats = s.model.materials;
         final int[] tri = s.tri;
         final float pw = cols * MAP, ph = rows * MAP;
         for (int t = 0; t < tc; t++) {
-            triMask[t] = 0;
+            triRect[t * 4] = -1;
             int i0 = tri[t * 3], i1 = tri[t * 3 + 1], i2 = tri[t * 3 + 2];
             if (iw[i0] <= 0f || iw[i1] <= 0f || iw[i2] <= 0f) continue;
             float x0 = sx[i0], y0 = sy[i0], x1 = sx[i1], y1 = sy[i1], x2 = sx[i2], y2 = sy[i2];
@@ -101,26 +102,32 @@ public final class FaceView {
             if (maxx < 0f || miny > ph || minx >= pw || maxy < 0f) continue;
             int tx0 = Math.max(0, (int) Math.floor(minx / MAP)), tx1 = Math.min(cols - 1, (int) Math.floor(maxx / MAP));
             int ty0 = Math.max(0, (int) Math.floor(miny / MAP)), ty1 = Math.min(rows - 1, (int) Math.floor(maxy / MAP));
-            long mask = 0;
+            boolean any = false;
             for (int ty = ty0; ty <= ty1; ty++) {
                 for (int tx = tx0; tx <= tx1; tx++) {
-                    long bit = 1L << (ty * cols + tx);
-                    if ((wanted & bit) != 0) mask |= bit;
+                    int k = ty * cols + tx;
+                    if (wanted == null || wanted[k]) { counts[k]++; any = true; }
                 }
             }
-            if (mask == 0) continue;
-            triMask[t] = mask;
-            for (int k = 0; k < tiles; k++) if ((mask & (1L << k)) != 0) counts[k]++;
+            if (!any) continue;
+            triRect[t * 4] = tx0;
+            triRect[t * 4 + 1] = ty0;
+            triRect[t * 4 + 2] = tx1;
+            triRect[t * 4 + 3] = ty1;
         }
         for (int k = 0; k < tiles; k++) {
             if (lists[k].length < counts[k]) lists[k] = new int[Math.max(counts[k], lists[k].length * 3 / 2)];
         }
         int[] fill = new int[tiles];
         for (int t = 0; t < tc; t++) {
-            long mask = triMask[t];
-            if (mask == 0) continue;
-            for (int k = 0; k < tiles; k++) {
-                if ((mask & (1L << k)) != 0) lists[k][fill[k]++] = t;
+            int tx0 = triRect[t * 4];
+            if (tx0 < 0) continue;
+            int ty0 = triRect[t * 4 + 1], tx1 = triRect[t * 4 + 2], ty1 = triRect[t * 4 + 3];
+            for (int ty = ty0; ty <= ty1; ty++) {
+                for (int tx = tx0; tx <= tx1; tx++) {
+                    int k = ty * cols + tx;
+                    if (wanted == null || wanted[k]) lists[k][fill[k]++] = t;
+                }
             }
         }
     }
@@ -130,9 +137,10 @@ public final class FaceView {
      *
      * @param look unit look direction in box-local axes
      * @param coneRad half angle in radians
+     * @return per-tile flags (index = row*cols+col), or null when no tile is visible
      */
-    public long visibleTiles(float lookX, float lookY, float lookZ, double coneRad) {
-        long mask = 0;
+    public boolean[] visibleTiles(float lookX, float lookY, float lookZ, double coneRad) {
+        boolean[] mask = null;
         double r = 0.75;
         for (int tr = 0; tr < rows; tr++) {
             for (int tcx = 0; tcx < cols; tcx++) {
@@ -146,7 +154,10 @@ public final class FaceView {
                     double ang = Math.acos(Math.max(-1, Math.min(1, cos)));
                     vis = ang <= coneRad + Math.asin(Math.min(1.0, r / dist));
                 }
-                if (vis) mask |= 1L << (tr * cols + tcx);
+                if (vis) {
+                    if (mask == null) mask = new boolean[tiles];
+                    mask[tr * cols + tcx] = true;
+                }
             }
         }
         return mask;

@@ -49,7 +49,7 @@ public final class RenderHarness {
         byte[][] tiles = new byte[9][];
         if (!fv.setup(ex, ey, ez)) return tiles;
         fv.project(sc.soup);
-        fv.bin(sc.soup, 0x1FF);
+        fv.bin(sc.soup, null); // all 9 tiles
         TileRenderer tr = new TileRenderer(pal);
         for (int t = 0; t < 9; t++) tiles[t] = tr.render(fv, t, sc.soup, rp);
         return tiles;

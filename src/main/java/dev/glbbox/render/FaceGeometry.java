@@ -10,7 +10,6 @@ public final class FaceGeometry {
     public static double PLANE_OFFSET = 0.0078125;
     public static final int FACES = 6;
     public static final int MAP = 128;
-    public static final int MAX_SIZE = 8;
 
     /** Config-driven orientation correction per face (north, south, west, east, down, up). */
     private static final int[] ORI_ROT = new int[FACES];
@@ -126,8 +125,11 @@ public final class FaceGeometry {
         return b;
     }
 
+    /** Total number of maps (= item frames) of a box; throws if it does not fit an int array. */
     public static int mapCount(int sx, int sy, int sz) {
-        return 2 * (sx * sy + sy * sz + sx * sz);
+        long n = 2L * ((long) sx * sy + (long) sy * sz + (long) sx * sz);
+        if (n > Integer.MAX_VALUE - 8) throw new IllegalArgumentException("箱が大きすぎます (地図の枚数が " + n + " 枚になります)");
+        return (int) n;
     }
 
     /** Overrides the map orientation of one face (use when /glbbox debug shows it rotated or mirrored). */

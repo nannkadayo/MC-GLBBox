@@ -13,7 +13,7 @@ public final class BoxData {
     public String worldName;
     /** Min corner of the display volume. */
     public int ix, iy, iz;
-    /** Volume size in blocks (1..8 each). */
+    /** Volume size in blocks (>= 1 each, no upper limit). */
     public int sx = 3, sy = 3, sz = 3;
     public String material = "GLASS";
     /** Map ids of the 54 tiles; -1 = not created yet (0 is a valid id). */
@@ -98,9 +98,9 @@ public final class BoxData {
         d.iz = s.getInt("z");
         List<Integer> size = s.getIntegerList("size");
         if (size.size() == 3) {
-            d.sx = Math.max(1, Math.min(8, size.get(0)));
-            d.sy = Math.max(1, Math.min(8, size.get(1)));
-            d.sz = Math.max(1, Math.min(8, size.get(2)));
+            d.sx = Math.max(1, size.get(0));
+            d.sy = Math.max(1, size.get(1));
+            d.sz = Math.max(1, size.get(2));
         }
         d.mapIds = newIds(d.mapCount());
         d.material = s.getString("material", "GLASS");
