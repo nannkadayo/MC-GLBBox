@@ -1,0 +1,48 @@
+name: Build and Release GLBBox
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'リリースのタグ名 (例: v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@v4
+
+      - name: JDK 25 のセットアップ
+        uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Gradle Wrapper に実行権限を付与
+        run: chmod +x ./gradlew
+
+      - name: Gradle Wrapper でビルド
+        run: ./gradlew build
+
+      - name: ビルド証明（Attestation）の生成
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'build/libs/GLBBox-*.jar'
+
+      - name: GitHub Release の作成とJAR添付
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag_name }}
+          name: Release ${{ inputs.tag_name }}
+          files: build/libs/GLBBox-*.jar
+          generate_release_notes: true
+
