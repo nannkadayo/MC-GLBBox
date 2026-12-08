@@ -30,11 +30,18 @@ jobs:
       - name: Gradle Wrapper に実行権限を付与
         run: chmod +x ./gradlew
 
+      - name: タグ名からバージョンを決定
+        id: ver
+        env:
+          TAG: ${{ inputs.tag_name }}
+        run: |
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
       - name: Gradle Wrapper でビルド
-        run: ./gradlew build
+        run: ./gradlew build -PreleaseVersion=${{ steps.ver.outputs.version }}
 
       - name: リソースパック（アップスケール用）の作成
-        run: python3 resourcepack/build_pack.py
+        run: python3 resourcepack/build_pack.py ${{ steps.ver.outputs.version }}
 
       - name: ビルド証明（Attestation）の生成
         uses: actions/attest-build-provenance@v2
@@ -48,6 +55,5 @@ jobs:
           name: Release ${{ inputs.tag_name }}
           files: |
             build/libs/GLBBox-*.jar
-            resourcepack/glbbox_mapctl.zip
+            resourcepack/glbbox_mapctl-*.zip
           generate_release_notes: true
-
