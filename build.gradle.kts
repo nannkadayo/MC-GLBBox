@@ -3,7 +3,8 @@ plugins {
 }
 
 group = "dev.glbbox"
-version = "1.0.0"
+// Version comes from -PreleaseVersion=x.y.z (or env GLBBOX_VERSION); a leading "v" is dropped.
+version = ((findProperty("releaseVersion") as String?) ?: System.getenv("GLBBOX_VERSION") ?: "0.0.0-dev").removePrefix("v")
 
 repositories {
     mavenCentral()
