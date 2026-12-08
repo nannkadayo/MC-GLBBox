@@ -90,6 +90,10 @@ lighting:
 # for the rest. Try 0.25. /glbbox opt gpuduty <0-1|off>
 # render.lod (default false): far from an upscaled box a viewer gets maps that each cover 2x2, 3x3 ... fine cells, so the client has 4-36x fewer
 # frames to draw and maps to update. Needs render.hide-empty-frames. render.lod-step (default 1.5): blocks of distance per step. /glbbox opt lod on|off
+# render.parallax (default 0 = off): the picture of a map is a view through a window for the eye it was rendered for. With this on, every
+# map of an upscaled box also tells the client's shader that eye, and the shader slides the map between two updates so that it follows the
+# real camera (smooth tracking even when updates are late or the server's estimate is a little off). Needs the updated glbbox_mapctl pack.
+# 1 = the model is assumed half the box size behind the face; 0.5-2 scales that. /glbbox opt parallax on|off|<0-3>
 # render.bundle-updates (default false): send all the maps of one render job to a viewer as ONE bundle packet. The client then applies them
 # in the same game task, so no frame shows part of a job updated and the rest not (tiles that are late / missing for a moment). /glbbox opt bundle on|off
 # render.max-inflight-kb (default 4096, 0 = off): no new render job for a viewer while this much map data is queued for its connection and not yet flushed

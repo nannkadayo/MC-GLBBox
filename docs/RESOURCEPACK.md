@@ -167,6 +167,7 @@ resource-pack-prompt={"text":"GLBBox のアップスケール表示に必要で�
 | `render.client-tile-budget` | `0`(無制限) | 1人のプレイヤーに送る、地図の更新の上限(枚/秒)。地図は更新のたびに、クライアントが 128×128 のテクスチャを作り直すので、数千枚/秒を超えると、クライアントが詰まる。3000〜8000 で試す。`/glbbox render budget <枚/秒\|off>` で変更でき、`/glbbox stats` の `client load` で、実際の更新数が見える |
 | `render.frame-toggles-per-tick` | `300` | 1 tick・1人あたりに、表示する額縁の上限(隠すのは、その半分)。小さいと、サーバーの引っかかりが減るが、別の面へ回り込んだときの額縁が、揃うまでに時間がかかる |
 | `render.adaptive-rate` | `false` | クライアントが遅れたら(ティック終了の通知が遅れたら)、更新を自動で落とす。更新が溜まって「遅れて超高速で追いつく」のを防ぐ。`/glbbox opt adapt on` |
+| `render.parallax` | `0`(オフ) | 更新の間も、地図をクライアントで実際のカメラへ寄せる(視差補正)。ヘッダーに、描いた視点を 9 ピクセル足す。パックの更新が必要(`/glbbox opt parallax on`) |
 | `render.bundle-updates` | `false` | 1 回の描画ジョブの地図を、バンドルパケット 1 つで送る。クライアントが全部を同時に適用するので、一部のタイルだけ遅れて欠けるのを防ぐ(`/glbbox opt bundle on`) |
 | `render.max-inflight-kb` | `4096`(0 で無制限) | 接続に渡したが、まだソケットへ流れていない地図データの上限(KB)。超えている間は、そのプレイヤーの描画を始めない。送りすぎで `keepalive timeout` 切断になるのを防ぐ(`/glbbox opt inflight`) |
 | `render.client-lag-limit` | `0`(OFF) | クライアントが、ping の答えをこの時間(ms)より遅れて返す間は、描画を始めない。遅れて、超高速で追いつくのを防ぐ。目安は 80(`/glbbox opt lag 80`) |

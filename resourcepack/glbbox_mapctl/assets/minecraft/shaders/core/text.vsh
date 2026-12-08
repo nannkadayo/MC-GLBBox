@@ -13,8 +13,14 @@
 //     Grids larger than 15 do not fit a nibble: the header then has N = 0 and three more texels (9..11):
 //     N & 15 | high bits (N, i, j, span: one each) | N&15 ^ high ^ 0xE, and i, j, span hold their low four bits.
 //     The quad is moved to cell (i,j) of an NxN grid on that display plane, at span/N size, whatever its own facing is.
+//   * Optional parallax extension, nine more texels (at 9, or at 12 after the extended header): 0x3 | eye x (2 nibbles) | eye y |
+//     eye z | depth | xor, where the eye is the position (fraction of a block, 1/256) the picture was rendered for and depth is
+//     how far behind the face the model sits (units of 1/4 block). The picture is a view through a window, so when the camera
+//     has moved on since the picture was drawn the window content has to slide: the quad is moved along the display plane by
+//     (camera - that eye) * depth / (distance + depth). The camera is the origin of the (camera-relative) vertex positions; its
+//     fraction of a block is -CameraOffset. With a perfect server estimate the shift is zero.
 //   * Maps without a valid control block (every vanilla map) are drawn exactly as before.
-// The fragment shader replaces the control texels (9, or 12 with the extended header) by the row below.
+// The fragment shader replaces the control texels (ctlFlag of them: 9, 12, +9 with the parallax extension) by the row below.
 
 #if !defined(IS_GUI) && !defined(IS_SEE_THROUGH)
 #include <minecraft:fog.glsl>
@@ -51,6 +57,7 @@ layout(location = 4) out float ctlFlag;
 const float MAP_PLANE = 1.01 / 128.0;
 const float MAP_REACH = 0.5 - MAP_PLANE;     // plane distance from the block centre (0.4921094)
 const float MAP_TOL = 0.0015;
+const float PARALLAX_MAX = 0.35;             // never move a map further than this (blocks)
 
 // Facing codes: 0 NORTH(-z) 1 SOUTH(+z) 2 WEST(-x) 3 EAST(+x) 4 UP(+y) 5 DOWN(-y)
 const vec3 FACE_DIR[6] = vec3[6](vec3(0, 0, -1), vec3(0, 0, 1), vec3(-1, 0, 0), vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0));
@@ -107,7 +114,44 @@ int nibbleOf(vec4 c) {
     return -1;
 }
 
-// Offset to add to the vertex; flag = 1 when the map carries a valid control block (2 with the extended header).
+// The parallax extension (texels at .. at+8): the shift of the display plane's content for the camera's movement since the
+// picture was drawn. Returns false when the extension is absent or invalid.
+bool parallaxShift(vec3 blockCentre, int disp, int at, out vec3 shift) {
+    shift = vec3(0.0);
+    int e[9];
+    int sum = 0;
+    for (int k = 0; k < 9; k++) {
+        e[k] = nibbleOf(texelFetch(Sampler0, ivec2(at + k, 0), 0));
+        if (e[k] < 0) return false;
+        if (k < 8) sum ^= e[k];
+    }
+    if (e[0] != 3 || e[8] != sum) return false;
+    float depth = float(e[7]) * 0.25;
+    if (depth <= 0.0) return false;
+    vec3 eye0 = vec3(float(e[1] * 16 + e[2]), float(e[3] * 16 + e[4]), float(e[5] * 16 + e[6])) / 256.0;
+    vec3 camFrac = -CameraOffset;                // the camera's position inside its block cell
+    vec3 d = camFrac - eye0;
+    d -= floor(d + 0.5);                         // the shorter way round the block
+    // distance of the camera from the display plane, on the viewer's side (the camera is the origin of the positions)
+    float dist = MAP_REACH - dot(blockCentre, FACE_DIR[disp]);
+    if (dist <= 0.02) return true;               // behind the plane: leave it
+    float k = depth / (dist + depth);
+    // Only the fraction of a block of the eye is stored, so a camera that has moved on by half a block or more is ambiguous
+    // (the difference wraps and its sign flips): a stale picture would then jump the wrong way, each map by its own amount.
+    // The correction therefore fades out between 0.3 and 0.45 block instead of wrapping.
+    float du = dot(d, FACE_U[disp]);
+    float dv = dot(d, FACE_V[disp]);
+    du *= 1.0 - smoothstep(0.3, 0.45, abs(du));
+    dv *= 1.0 - smoothstep(0.3, 0.45, abs(dv));
+    vec3 s = (du * FACE_U[disp] + dv * FACE_V[disp]) * k;
+    float len = length(s);
+    if (len > PARALLAX_MAX) s *= PARALLAX_MAX / len;
+    shift = s;
+    return true;
+}
+
+// Offset to add to the vertex; flag = the number of control texels (9, 12 with the extended header, +9 with the parallax
+// extension), 0 when the map carries no valid control block.
 vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
     flag = 0.0;
     if (color.r < 0.999 || color.g < 0.999 || color.b < 0.999 || color.a < 0.999) return vec3(0.0);
@@ -124,7 +168,7 @@ vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
     }
     if (n[0] != 10 || n[1] != 5 || n[2] != 12 || n[8] != sum) return vec3(0.0);
     int disp = n[3], cells = n[4], gi = n[5], gj = n[6], span = n[7];
-    float ctl = 1.0;
+    float ctl = 9.0;
     if (cells == 0) {
         // extended header (grids larger than 15): three more texels carry the fifth bit of N, i, j and span
         int e0 = nibbleOf(texelFetch(Sampler0, ivec2(9, 0), 0));
@@ -135,7 +179,7 @@ vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
         gi += 16 * ((e1 >> 1) & 1);
         gj += 16 * ((e1 >> 2) & 1);
         span += 16 * ((e1 >> 3) & 1);
-        ctl = 2.0;
+        ctl = 12.0;
     }
     span = max(span, 1);
     if (disp > 5 || cells < 1 || gi + span > cells || gj + span > cells) return vec3(0.0);
@@ -147,8 +191,14 @@ vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
     vec3 target = -FACE_DIR[disp] * MAP_REACH
         + FACE_U[disp] * ((float(gi) + 0.5 * sp) * inv - 0.5) + FACE_V[disp] * ((float(gj) + 0.5 * sp) * inv - 0.5)
         + (FACE_U[disp] * (uv.x - 0.5) + FACE_V[disp] * (uv.y - 0.5)) * inv * sp;
+    vec3 off = target - current;
+    vec3 shift;
+    if (parallaxShift(pos - current, disp, int(ctl), shift)) {
+        ctl += 9.0;
+        off += shift;
+    }
     flag = ctl;
-    return target - current;
+    return off;
 }
 #endif
 

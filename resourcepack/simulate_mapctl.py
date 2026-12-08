@@ -63,6 +63,36 @@ def nibble_of(c):
     for i, r in enumerate(REF):
         if all(abs(c[k] - r[k]) < 0.012 for k in range(3)): return i
     return -1
+def parallax_shift(block_centre, disp, texels, cam_off, at):
+    """Port of parallaxShift() in text.vsh: None = no (valid) extension."""
+    if len(texels) < at + 9: return None
+    e = []
+    sm = 0
+    for k in range(9):
+        v = nibble_of(texels[at + k])
+        if v < 0: return None
+        e.append(v)
+        if k < 8: sm ^= v
+    if e[0] != 3 or e[8] != sm: return None
+    depth = e[7] * 0.25
+    if depth <= 0: return None
+    eye0 = [(e[1] * 16 + e[2]) / 256.0, (e[3] * 16 + e[4]) / 256.0, (e[5] * 16 + e[6]) / 256.0]
+    cam_frac = [-c for c in cam_off]
+    d = [cam_frac[i] - eye0[i] for i in range(3)]
+    d = [x - math.floor(x + 0.5) for x in d]
+    dist = MAP_REACH - sum(block_centre[i] * DIR[disp][i] for i in range(3))
+    if dist <= 0.02: return [0.0, 0.0, 0.0]
+    k = depth / (dist + depth)
+    du = sum(d[i] * U[disp][i] for i in range(3)); dv = sum(d[i] * V[disp][i] for i in range(3))
+    def smooth(x):
+        t = min(max((x - 0.3) / 0.15, 0.0), 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    du *= 1.0 - smooth(abs(du)); dv *= 1.0 - smooth(abs(dv))
+    sh = [(du * U[disp][i] + dv * V[disp][i]) * k for i in range(3)]
+    ln = math.sqrt(sum(x * x for x in sh))
+    if ln > 0.35: sh = [x * 0.35 / ln for x in sh]
+    return sh
+
 def shader_offset(pos, color, uv, cam_off, texels):
     if min(color) < 0.999: return None
     if uv[0] not in (0.0, 1.0) or uv[1] not in (0.0, 1.0): return None
@@ -81,15 +111,19 @@ def shader_offset(pos, color, uv, cam_off, texels):
         e = [nibble_of(texels[9 + k]) if len(texels) > 9 + k else -1 for k in range(3)]
         if e[0] < 0 or e[1] <= 0 or e[2] != (e[0] ^ e[1] ^ 14): return None
         cells = e[0] + 16 * (e[1] & 1); gi += 16 * ((e[1] >> 1) & 1); gj += 16 * ((e[1] >> 2) & 1); span += 16 * ((e[1] >> 3) & 1)
+    hl = 12 if len(texels) > 9 and nibble_of(texels[4]) == 0 else 9     # header length (the extended header has N = 0)
     span = max(span, 1)
     if disp > 5 or cells < 1 or gi + span > cells or gj + span > cells: return None
     inv = 1.0 / cells
     cur = [-DIR[f][i] * MAP_REACH + U[f][i] * (uv[0] - 0.5) + V[f][i] * (uv[1] - 0.5) for i in range(3)]
     tgt = [-DIR[disp][i] * MAP_REACH + U[disp][i] * ((gi + 0.5 * span) * inv - 0.5) + V[disp][i] * ((gj + 0.5 * span) * inv - 0.5)
            + (U[disp][i] * (uv[0] - 0.5) + V[disp][i] * (uv[1] - 0.5)) * inv * span for i in range(3)]
-    return [tgt[i] - cur[i] for i in range(3)]
+    off = [tgt[i] - cur[i] for i in range(3)]
+    sh = parallax_shift([pos[i] - cur[i] for i in range(3)], disp, texels, cam_off, hl)
+    if sh is not None: off = [off[i] + sh[i] for i in range(3)]
+    return off
 
-def control_texels(disp, cells, gi, gj, span=0, corrupt=False):
+def control_texels(disp, cells, gi, gj, span=0, corrupt=False, eye=None, depth=0):
     ext = cells > 15 or gi > 15 or gj > 15 or span > 15
     nib = [10, 5, 12, disp, 0 if ext else cells, gi & 15, gj & 15, span & 15]
     s = 0
@@ -98,6 +132,15 @@ def control_texels(disp, cells, gi, gj, span=0, corrupt=False):
     if ext:
         hi = (cells >> 4) | ((gi >> 4) << 1) | ((gj >> 4) << 2) | ((span >> 4) << 3)
         nib += [cells & 15, hi, (cells & 15) ^ hi ^ 14]
+    if eye is not None:
+        pe = [3]
+        for a in range(3):
+            q = int(round((eye[a] - math.floor(eye[a])) * 256.0)) & 255
+            pe += [q >> 4, q & 15]
+        pe.append(depth)
+        x = 0
+        for v in pe: x ^= v
+        nib += pe + [x]
     return [(*[f32(c) for c in REF[v]], 1.0) for v in nib]
 
 def cross(a, b): return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
@@ -147,6 +190,89 @@ for trial in range(300):
                 assert dot > 0, ("winding flipped", NAMES[phys], NAMES[disp])
                 checked += 1
 print("re-placement verified: %d (physical facing x display facing x grid/span x random cell/camera) combinations" % checked)
+
+# ---- parallax extension: the shifted map must show what a window shows when the camera has moved ----------------------
+def ray_window(eye, point, centre, disp):
+    """Where the segment eye->point crosses the display plane of the block cell `centre`."""
+    axis = [i for i in range(3) if DIR[disp][i] != 0][0]
+    plane = centre[axis] - DIR[disp][axis] * MAP_REACH
+    t = (plane - eye[axis]) / (point[axis] - eye[axis])
+    return [eye[i] + (point[i] - eye[i]) * t for i in range(3)]
+
+random.seed(11)
+pchecked = 0
+for trial in range(600):
+    cell = [random.randint(-200, 200) for _ in range(3)]
+    centre = [cell[i] + 0.5 for i in range(3)]
+    disp = random.randrange(6)
+    phys = random.randrange(6)
+    axis = [i for i in range(3) if DIR[disp][i] != 0][0]
+    nrm = DIR[disp]
+    plane = centre[axis] - nrm[axis] * MAP_REACH
+    depth_q = random.randint(1, 15)
+    h = depth_q * 0.25
+    dist = random.uniform(0.6, 8.0)
+    lat = [random.uniform(-1.0, 1.0) for _ in range(3)]
+    eye0 = [centre[i] + lat[i] * (1 if i != axis else 0) for i in range(3)]
+    eye0[axis] = plane + nrm[axis] * dist
+    move = [random.uniform(-0.3, 0.3) for _ in range(3)]
+    eye1 = [eye0[i] + move[i] * (1 if i != axis else 0) for i in range(3)]          # tangential camera movement only
+    tgt0 = [centre[i] + random.uniform(-0.5, 0.5) * (1 if i != axis else 0) for i in range(3)]
+    tgt0[axis] = plane
+    t = (dist + h) / dist
+    X = [eye0[i] + (tgt0[i] - eye0[i]) * t for i in range(3)]                       # a model point exactly h behind the plane
+    p0 = ray_window(eye0, X, centre, disp)
+    p1 = ray_window(eye1, X, centre, disp)
+    want = [p1[i] - p0[i] for i in range(3)]
+    cam = list(eye1)
+    cam_off = [f32(math.floor(cam[i]) - cam[i]) for i in range(3)]
+    cells = random.choice((1, 4, 6, 18, 21))                                        # 18 and 21: the extended grid header
+    texels = control_texels(disp, cells, 0, 0, 0, eye=eye0, depth=depth_q)
+    base = control_texels(disp, cells, 0, 0, 0)
+    quad, base_quad = [], []
+    for vert in VERTS:
+        w, uv = client_vertex(phys, vert)
+        world = [centre[i] + w[i] for i in range(3)]
+        rel = [f32(world[i] - cam[i]) for i in range(3)]
+        off = shader_offset(rel, (1.0, 1.0, 1.0, 1.0), uv, cam_off, texels)
+        assert off is not None
+        quad.append([world[i] + off[i] for i in range(3)])
+        off = shader_offset(rel, (1.0, 1.0, 1.0, 1.0), uv, cam_off, base)
+        base_quad.append([world[i] + off[i] for i in range(3)])
+    got = [sum(quad[v][i] - base_quad[v][i] for v in range(4)) / 4 for i in range(3)]
+    err = max(abs(got[i] - want[i]) for i in range(3))
+    assert err < 0.004, ("parallax shift differs from the window geometry", NAMES[disp], got, want, err)
+    for v in range(4):                                                              # rigid: all four corners move alike
+        d = [quad[v][i] - base_quad[v][i] for i in range(3)]
+        assert max(abs(d[i] - got[i]) for i in range(3)) < 1e-5
+    pchecked += 1
+print("parallax extension verified against window ray-casting: %d random cases (shift error < 4 mm)" % pchecked)
+cam = [10.3, 64.7, -20.1]; cam_off = [f32(math.floor(c) - c) for c in cam]
+rel_ok = [f32(4.0 - cam[0]), f32(3.0 - cam[1]), f32(8.0 + MAP_PLANE - cam[2])]
+for cells in (2, 18):
+    b0 = shader_offset(rel_ok, (1,1,1,1), (0.0, 1.0), cam_off, control_texels(0, cells, 1, 1, 1))
+    a0 = shader_offset(rel_ok, (1,1,1,1), (0.0, 1.0), cam_off, control_texels(0, cells, 1, 1, 1, eye=cam, depth=6))
+    assert max(abs(a0[i] - b0[i]) for i in range(3)) < 0.004, (a0, b0)            # camera where the picture was drawn: no shift
+    bad_p = control_texels(0, cells, 1, 1, 1, eye=[0.3, 0.4, 0.5], depth=6); bad_p[-2] = bad_p[3]
+    c0 = shader_offset(rel_ok, (1,1,1,1), (0.0, 1.0), cam_off, bad_p)
+    assert max(abs(c0[i] - b0[i]) for i in range(3)) < 1e-6                         # bad checksum: ignored
+    z0 = shader_offset(rel_ok, (1,1,1,1), (0.0, 1.0), cam_off, control_texels(0, cells, 1, 1, 1, eye=[0.3, 0.4, 0.5], depth=0))
+    assert max(abs(z0[i] - b0[i]) for i in range(3)) < 1e-6                         # depth 0: no extension
+# a camera that has moved on by half a block or more is ambiguous (the stored eye is only a fraction): no shift, no jump
+for far in (0.45, 0.5, 0.55, 0.6, 0.9, 1.3, 1.5, 2.7):
+    for cells in (2, 18):
+        cam_f = [10.0 + 0.5 + far, 64.0 + 0.5, -20.0 + 0.5]                         # `far` blocks along x from the eye's fraction
+        co = [f32(math.floor(c) - c) for c in cam_f]
+        rel_f = [f32(4.0 - cam_f[0]), f32(3.0 - cam_f[1]), f32(8.0 + MAP_PLANE - cam_f[2])]
+        bb = shader_offset(rel_f, (1,1,1,1), (0.0, 1.0), co, control_texels(0, cells, 1, 1, 1))
+        aa = shader_offset(rel_f, (1,1,1,1), (0.0, 1.0), co, control_texels(0, cells, 1, 1, 1, eye=[0.5, 0.5, 0.5], depth=6))
+        wrapped = far - math.floor(far + 0.5)                                       # what the shader sees: the difference mod 1
+        if abs(wrapped) >= 0.45:
+            assert max(abs(aa[i] - bb[i]) for i in range(3)) < 1e-6, ("not faded out", far, aa, bb)
+        elif abs(wrapped) < 0.3 and abs(wrapped) > 0.05:
+            assert max(abs(aa[i] - bb[i]) for i in range(3)) > 1e-4, ("no correction where one is due", far)
+print("extension: ambiguous (half a block or more) camera movement: no correction")
+print("extension: no shift when the camera is where the picture was drawn; bad checksum / depth 0: ignored")
 
 # untouched: bad magic, bad checksum, ordinary colours, wrong UV, off-lattice positions
 cam = [10.3, 64.7, -20.1]; cam_off = [math.floor(c) - c for c in cam]

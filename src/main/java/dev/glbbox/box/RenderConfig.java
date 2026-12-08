@@ -32,6 +32,12 @@ public final class RenderConfig {
     /** Blocks of distance (to the box surface) per step of span: span = largest divisor of N that is <= distance / lodStep. */
     public volatile double lodStep = 1.5;
     /**
+     * Parallax correction on the client (needs the glbbox_mapctl pack, upscale modes only): each map says which eye it was
+     * drawn for and the shader slides it to follow the real camera. The value scales the assumed depth of the model behind the
+     * face (1 = half the box size along the face normal); 0 = off.
+     */
+    public volatile double parallax = 0.0;
+    /**
      * Send all the maps of one render job to a viewer as one bundle packet: the client applies them in one go, so a frame never
      * shows some tiles of a job updated and the rest not (tearing: "a part is missing / late for a moment").
      */
@@ -130,6 +136,7 @@ public final class RenderConfig {
             r.hideEmptyFrames = rs.getBoolean("hide-empty-frames", false);
             r.lodEnabled = rs.getBoolean("lod", false);
             r.lodStep = Math.max(0.3, rs.getDouble("lod-step", 1.5));
+            r.parallax = Math.max(0.0, Math.min(3.0, rs.getDouble("parallax", 0.0)));
             r.bundleUpdates = rs.getBoolean("bundle-updates", false);
             r.clientLagLimit = Math.max(0.0, rs.getDouble("client-lag-limit", 0.0));
             r.maxInflightKb = Math.max(0, rs.getInt("max-inflight-kb", 4096));

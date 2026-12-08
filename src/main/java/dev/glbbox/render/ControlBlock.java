@@ -55,6 +55,56 @@ public final class ControlBlock {
         return sub % SLOTS;
     }
 
+    /** Texels of the optional parallax extension that follows the header (at texel 9, or 12 after the extended grid header). */
+    public static final int PAR_TEXELS = 9;
+    /** Magic nibble of the parallax extension. */
+    public static final int PAR_MAGIC = 3;
+    /** The extension's depth nibble counts in this many blocks. */
+    public static final double DEPTH_UNIT = 0.25;
+
+    /** Inverse of {@link #PALETTE}: the nibble a palette index stands for, or -1. */
+    public static int nibbleOfPalette(byte paletteIndex) {
+        for (int i = 0; i < PALETTE.length; i++) if (PALETTE[i] == (paletteIndex & 0xFF)) return i;
+        return -1;
+    }
+
+    /** Nibbles of the parallax extension: magic, eye x/y/z as the fraction of a block (two nibbles each, 1/256), depth, xor. */
+    public static int[] parNibbles(double ex, double ey, double ez, int depth) {
+        int[] n = new int[PAR_TEXELS];
+        n[0] = PAR_MAGIC;
+        double[] e = {ex, ey, ez};
+        for (int a = 0; a < 3; a++) {
+            int q = (int) Math.round((e[a] - Math.floor(e[a])) * 256.0) & 255;
+            n[1 + 2 * a] = q >> 4;
+            n[2 + 2 * a] = q & 15;
+        }
+        n[7] = Math.max(0, Math.min(15, depth));
+        for (int k = 0; k < PAR_TEXELS - 1; k++) n[PAR_TEXELS - 1] ^= n[k];
+        return n;
+    }
+
+    /**
+     * The header of a map that also tells the shader which eye position the picture was rendered for: the shader moves the
+     * map by (eye now - this eye) * depth / (distance + depth), so that between two updates the picture follows the real
+     * camera instead of standing still (see HOW_IT_WORKS 14.9). The extension is appended after the base header.
+     *
+     * @param base  the header pixels (from {@link #pixels}: 9, or 12 for grids larger than 15)
+     * @param depth how far behind the face the model sits, in {@link #DEPTH_UNIT} (0 = no correction, base only)
+     */
+    public static byte[] extend(byte[] base, double ex, double ey, double ez, int depth) {
+        if (base == null || depth <= 0) return base;
+        int[] n = parNibbles(ex, ey, ez, depth);
+        byte[] b = new byte[base.length + PAR_TEXELS];
+        System.arraycopy(base, 0, b, 0, base.length);
+        for (int k = 0; k < PAR_TEXELS; k++) b[base.length + k] = (byte) PALETTE[n[k]];
+        return b;
+    }
+
+    /** First texel of the parallax extension in a header, or -1 when it has none (a plain header has at most 12 texels). */
+    public static int parStart(byte[] header) {
+        return header != null && header.length >= TEXELS + PAR_TEXELS ? header.length - PAR_TEXELS : -1;
+    }
+
     /** Texels of the extended header (grids larger than 15): see {@link #nibbles}. */
     public static final int EXT_TEXELS = 3;
     /** The extended header says so by a grid size of 0 in the base header (never valid there). */

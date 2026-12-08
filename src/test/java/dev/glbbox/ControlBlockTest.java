@@ -8,6 +8,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The upscale modes (x4, x16): every map of a box gets a control block, and the maps of a block cell never collide. */
@@ -55,6 +56,34 @@ class ControlBlockTest {
         int[] m = ControlBlock.nibbles(0, 16, 0, 0, 16);
         assertEquals(0, m[4]);
         assertEquals(1 | (1 << 3), m[10]);
+    }
+
+    @Test
+    void parallaxExtensionCarriesTheEyeAfterTheHeader() {
+        byte[] base = ControlBlock.pixels(3, 4, 1, 2, 1);
+        assertSame(base, ControlBlock.extend(base, 1.0, 2.0, 3.0, 0), "depth 0: no extension");
+        assertEquals(-1, ControlBlock.parStart(base));
+        byte[] ext = ControlBlock.extend(base, 12.25, -3.5, 100.75, 6);
+        assertEquals(base.length + ControlBlock.PAR_TEXELS, ext.length);
+        assertEquals(base.length, ControlBlock.parStart(ext));
+        for (int k = 0; k < base.length; k++) assertEquals(base[k], ext[k]);
+        int[] n = new int[ControlBlock.PAR_TEXELS];
+        for (int k = 0; k < n.length; k++) n[k] = ControlBlock.nibbleOfPalette(ext[base.length + k]);
+        assertEquals(ControlBlock.PAR_MAGIC, n[0]);
+        assertEquals(64, n[1] * 16 + n[2], "x: .25 of a block -> 64/256");
+        assertEquals(128, n[3] * 16 + n[4], "y: -3.5 -> .5");
+        assertEquals(192, n[5] * 16 + n[6], "z: .75");
+        assertEquals(6, n[7]);
+        int x = 0;
+        for (int k = 0; k < n.length - 1; k++) x ^= n[k];
+        assertEquals(x, n[n.length - 1]);
+        // after the extended grid header (grids larger than 15) it starts at texel 12
+        byte[] big = ControlBlock.pixels(3, 18, 3, 5, 1);
+        assertEquals(12, big.length);
+        assertEquals(12, ControlBlock.parStart(ControlBlock.extend(big, 0.5, 0.5, 0.5, 3)));
+        int[] w = ControlBlock.parNibbles(0.9999, 0.0, 0.0, 1);
+        assertEquals(0, w[1] * 16 + w[2], "a fraction that rounds up to a whole block wraps to 0");
+        for (int v = 0; v < 16; v++) assertEquals(v, ControlBlock.nibbleOfPalette((byte) ControlBlock.PALETTE[v]));
     }
 
     @Test

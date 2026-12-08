@@ -33,6 +33,7 @@ public final class GlbBoxPlugin extends JavaPlugin {
     private dev.glbbox.box.MotionTaps taps;
     private ModelCache models;
     private BoxManager boxes;
+    private final dev.glbbox.box.Profiler profiler = new dev.glbbox.box.Profiler(this);
     private BukkitTask ticker;
     private BukkitTask saver;
     private java.util.concurrent.ScheduledExecutorService sched;
@@ -166,6 +167,7 @@ public final class GlbBoxPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        profiler.active = false;
         if (ticker != null) ticker.cancel();
         if (saver != null) saver.cancel();
         if (sched != null) sched.shutdownNow();
@@ -225,4 +227,5 @@ public final class GlbBoxPlugin extends JavaPlugin {
     public dev.glbbox.box.MotionTaps taps() { return taps; }
     public ModelCache models() { return models; }
     public BoxManager boxes() { return boxes; }
+    public dev.glbbox.box.Profiler profiler() { return profiler; }
 }

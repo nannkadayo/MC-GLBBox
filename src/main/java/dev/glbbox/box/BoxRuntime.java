@@ -316,6 +316,20 @@ public final class BoxRuntime {
         return out;
     }
 
+    /**
+     * The header of a tile of this job: the base header plus (parallax correction on) the eye the job renders for, so that the
+     * client's shader can follow the real camera between updates. {@code eye} is box-relative, like the job's eyes.
+     */
+    private byte[] parallaxHeader(byte[] base, double[] eye) {
+        double k = plugin.cfg().parallax;
+        if (base == null || k <= 0 || base.length < dev.glbbox.render.ControlBlock.TEXELS) return base;
+        int disp = dev.glbbox.render.ControlBlock.nibbleOfPalette(base[3]);
+        if (disp < 0 || disp > 5) return base;
+        double size = disp < 2 ? data.sz : disp < 4 ? data.sx : data.sy; // box size along the face normal
+        int depth = (int) Math.round(size * 0.5 * k / dev.glbbox.render.ControlBlock.DEPTH_UNIT);
+        return dev.glbbox.render.ControlBlock.extend(base, eye[0] + data.ix, eye[1] + data.iy, eye[2] + data.iz, Math.min(15, depth));
+    }
+
     /** Called by the manager after it changed the box dimensions and re-spawned the frames. */
     public void sizeChanged() {
         generation++;
@@ -888,13 +902,19 @@ public final class BoxRuntime {
             if (sm == null || vs.removed || now - sm.nanos > 500_000_000L) continue;
             MotionTaps tapsNow = plugin.taps();
             MotionTaps.Tap tap = tapsNow == null ? null : tapsNow.tap(vs.id);
-            if (cfg.maxInflightKb > 0 && vs.inflight.get() > cfg.maxInflightKb * 1024L) { vs.inflightHolds++; continue; }
-            if (cfg.clientLagLimit > 0 && tap != null) {
+            final Profiler prof = plugin.profiler();
+            if (prof.active) {
+                prof.queue(vs.inflight.get());
+                if (tap != null && tap.lastTickEnd != 0) prof.stall((now - tap.lastTickEnd) * 1e-6);
+            }
+            if (cfg.maxInflightKb > 0 && vs.inflight.get() > cfg.maxInflightKb * 1024L) { vs.inflightHolds++; prof.inflightHold(); continue; }
+            if ((cfg.clientLagLimit > 0 || prof.active) && tap != null) {
                 // keep probing even while holding back, so the measurement can fall again once the client has caught up
                 tap.pingIfDue(now, plugin.fastSender(), vs.conn, 25_000_000L);
                 double lag = tap.lagMs(now);
                 vs.clientLagMs = lag;
-                if (lag > cfg.clientLagLimit) { vs.lagHolds++; continue; }
+                prof.lag(lag);
+                if (cfg.clientLagLimit > 0 && lag > cfg.clientLagLimit) { vs.lagHolds++; prof.lagHold(); continue; }
             }
             double[] exact = null;
             if (cfg.predictionEnabled && tap != null) {
@@ -1050,7 +1070,7 @@ public final class BoxRuntime {
                     if (!front) {
                         for (int tile = 0; tile < g.tiles(); tile++) {
                             int idx = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
-                            if (vs.lastSent[idx] != null) { Patch bp = prepareTile(vs, idx, null, lod == null ? controlPixels(idx) : lod.control[idx]); if (bp != null) patches.add(bp); }
+                            if (vs.lastSent[idx] != null) { Patch bp = prepareTile(vs, idx, null, parallaxHeader(lod == null ? controlPixels(idx) : lod.control[idx], renderEye)); if (bp != null) patches.add(bp); }
                         }
                         continue;
                     }
@@ -1066,7 +1086,7 @@ public final class BoxRuntime {
                                 for (int tile = 0; tile < g.tiles(); tile++) {
                                     if (!wanted[tile] || gen != generation) continue;
                                     int fi = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
-                                    Patch tp = prepareTile(vs, fi, out[tile], lod == null ? controlPixels(fi) : lod.control[fi]);
+                                    Patch tp = prepareTile(vs, fi, out[tile], parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye));
                                     if (tp != null) patches.add(tp);
                                 }
                                 return;
@@ -1087,7 +1107,7 @@ public final class BoxRuntime {
                                 byte[] d = tr.render(fv, tl, st.soup, rp);
                                 if (gen == generation) {
                                     int fi = lod == null ? fb[g.index] + tl : lod.fineIdx[fbv[g.index] + tl];
-                                    Patch tp = prepareTile(vs, fi, d, lod == null ? controlPixels(fi) : lod.control[fi]);
+                                    Patch tp = prepareTile(vs, fi, d, parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye));
                                     if (tp != null) patches.add(tp);
                                 }
                             }));
@@ -1113,6 +1133,7 @@ public final class BoxRuntime {
             }
             lastJobMillis = (System.nanoTime() - t0) / 1_000_000L;
             put(histJobMs, nJob++, (System.nanoTime() - t0) / 1e6f);
+            plugin.profiler().job((System.nanoTime() - t0) / 1e6);
             jobMsEma = jobMsEma * 0.8 + ((System.nanoTime() - t0) / 1e6) * 0.2;
             jobRunning.set(false);
         }
@@ -1125,6 +1146,8 @@ public final class BoxRuntime {
         final ViewerState vs;
         final int idx, x, y, w, h;
         final byte[] payload;
+        /** Sent right after this one: the parallax header of the same tile (merged into this rectangle it would make it much larger). */
+        Patch next;
 
         Patch(ViewerState vs, int idx, int x, int y, int w, int h, byte[] payload) {
             this.vs = vs; this.idx = idx; this.x = x; this.y = y; this.w = w; this.h = h; this.payload = payload;
@@ -1156,7 +1179,13 @@ public final class BoxRuntime {
             vs.needFull[idx] = false;
             return null;
         }
-        if (!full && Arrays.equals(d, last)) return null;
+        // the parallax header changes with every job: it is compared and sent apart from the picture (only when the client
+        // already holds a header of that kind; the first one goes along with the picture)
+        final int px = dev.glbbox.render.ControlBlock.parStart(ctl);
+        final int pn = dev.glbbox.render.ControlBlock.PAR_TEXELS;
+        final boolean apart = px >= 0 && last != null && last.length == 128 * 128
+                && dev.glbbox.render.ControlBlock.nibbleOfPalette(last[px]) == dev.glbbox.render.ControlBlock.PAR_MAGIC;
+        if (!full && (apart ? sameApartFromHeader(d, last, px, pn) : Arrays.equals(d, last))) return null;
         byte[] a = last == null ? ZERO : last;
         byte[] b = d == null ? ZERO : d;
         int x0 = 0, y0 = 0, w = 128, h = 128;
@@ -1166,6 +1195,7 @@ public final class BoxRuntime {
             for (int y = 0; y < 128; y++) {
                 int row = y * 128;
                 for (int x = 0; x < 128; x++) {
+                    if (apart && y == 0 && x >= px && x < px + pn) continue;
                     if (a[row + x] != b[row + x]) {
                         changed++;
                         if (x < minX) minX = x;
@@ -1186,7 +1216,22 @@ public final class BoxRuntime {
         }
         vs.lastSent[idx] = d;
         vs.needFull[idx] = false;
-        return new Patch(vs, idx, x0, y0, w, h, payload);
+        Patch pic = new Patch(vs, idx, x0, y0, w, h, payload);
+        if (apart && !full && !Arrays.equals(a, px, px + pn, b, px, px + pn)) {
+            pic.next = new Patch(vs, idx, px, 0, pn, 1, Arrays.copyOfRange(b, px, px + pn));
+        }
+        return pic;
+    }
+
+    /** Are two tiles the same picture, leaving out the parallax header texels [from, from + n) of row 0? */
+    private static boolean sameApartFromHeader(byte[] a, byte[] b, int from, int n) {
+        if (a == null || b == null) return Arrays.equals(a, b);
+        if (a.length != b.length) return false;
+        for (int i = 0; i < a.length; i++) {
+            if (i >= from && i < from + n) continue;
+            if (a[i] != b[i]) return false;
+        }
+        return true;
     }
 
     /** All the patches of one job: as one bundle per viewer when render.bundle-updates is on, else one packet each. */
@@ -1202,10 +1247,12 @@ public final class BoxRuntime {
             ViewerState vs = en.getKey();
             if (vs.removed) continue;
             Object conn = vs.conn;
-            List<Object> pkts = new ArrayList<>(en.getValue().size());
+            List<Patch> flat = new ArrayList<>(en.getValue().size() + 8);
+            for (Patch p0 : en.getValue()) for (Patch p = p0; p != null; p = p.next) flat.add(p);
+            List<Object> pkts = new ArrayList<>(flat.size());
             boolean ok = conn != null;
             if (ok) {
-                for (Patch p : en.getValue()) {
+                for (Patch p : flat) {
                     Object pk = fs.buildPacket(data.mapIds[p.idx], p.x, p.y, p.w, p.h, p.payload);
                     if (pk == null) { ok = false; break; }
                     pkts.add(pk);
@@ -1216,32 +1263,45 @@ public final class BoxRuntime {
                 for (int i = 0; ok && i < pkts.size(); i += 2048) {
                     int to = Math.min(pkts.size(), i + 2048);
                     long bytes = 0;
-                    for (int j = i; j < to; j++) { Patch pj = en.getValue().get(j); bytes += pj.payload.length + 24L; }
+                    for (int j = i; j < to; j++) { Patch pj = flat.get(j); bytes += pj.payload.length + 24L; }
                     final long sz = bytes;
-                    vs.inflight.addAndGet(sz);
-                    ok = fs.sendBundle(conn, pkts.subList(i, to), () -> vs.inflight.addAndGet(-sz));
+                    final Profiler prof = plugin.profiler();
+                    final long q0 = System.nanoTime();
+                    long now = vs.inflight.addAndGet(sz);
+                    ok = fs.sendBundle(conn, pkts.subList(i, to), () -> { vs.inflight.addAndGet(-sz); prof.flushed(q0); });
                     if (!ok) vs.inflight.addAndGet(-sz);
+                    else prof.queued(to - i, sz, now);
                 }
             }
-            if (ok) { packetsSent += pkts.size(); continue; }
+            if (ok) { packetsSent += en.getValue().size(); continue; }
             for (Patch p : en.getValue()) sendPatch(p);
         }
     }
 
     private void sendPatch(Patch p) {
+        sendPatch1(p, true);
+        if (p.next != null) sendPatch1(p.next, false);
+    }
+
+    /** @param count false for a parallax header patch: it costs the client next to nothing, so it is left out of the update statistics */
+    private void sendPatch1(Patch p, boolean count) {
         ViewerState vs = p.vs;
         if (vs.removed) return;
         FastMapSender fs = plugin.fastSender();
         Object conn = vs.conn;
         if (fs != null && conn != null) {
             final long sz = p.payload.length + 24L;
-            vs.inflight.addAndGet(sz);
-            if (fs.send(conn, data.mapIds[p.idx], p.x, p.y, p.w, p.h, p.payload, () -> vs.inflight.addAndGet(-sz))) {
-                packetsSent++;
+            final Profiler prof = plugin.profiler();
+            final long q0 = System.nanoTime();
+            long now = vs.inflight.addAndGet(sz);
+            if (fs.send(conn, data.mapIds[p.idx], p.x, p.y, p.w, p.h, p.payload, () -> { vs.inflight.addAndGet(-sz); prof.flushed(q0); })) {
+                if (count) packetsSent++;
+                prof.queued(1, sz, now);
                 return;
             }
             vs.inflight.addAndGet(-sz);
         }
+        if (!count) return;
         fallbackSends++;
         final int fi = p.idx;
         plugin.runSync(() -> {

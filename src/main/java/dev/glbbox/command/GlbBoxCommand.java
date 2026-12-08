@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
 /** /glbbox ... : create boxes, assign GLB models, control playback and quality. */
 public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
     private static final List<String> SUBS = List.of("help", "create", "remove", "list", "info", "models", "model", "anim",
-            "fit", "transform", "quality", "debug", "refresh", "tp", "reload", "stats", "snapshot", "predict", "resize", "ground", "density", "render", "opt", "frametest", "ctltest");
+            "fit", "transform", "quality", "debug", "refresh", "tp", "reload", "stats", "snapshot", "predict", "resize", "ground", "density", "render", "opt", "profile", "frametest", "ctltest");
     private static final List<String> NEEDS_BOX = List.of("remove", "info", "model", "anim", "fit", "transform", "quality",
             "debug", "refresh", "tp", "stats", "snapshot", "resize", "ground", "density");
     private static final List<String> CUBE_MATERIALS = List.of("glass", "air", "black_stained_glass", "tinted_glass",
@@ -64,7 +64,8 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                 "/glbbox debug <名前> [on|off]          向き確認用のテストパターン",
                 "/glbbox render [cpu|gpu|status]        描画をCPU/GPU(OpenCL)で切り替え。引数なし/status で現在の状態 (config: render.backend)",
                 "/glbbox opt [status|hide on|off|margin n|preshow x|toggles n|tiles n|reset]  大きいアップスケール向けの軽量化を、1つずつ切り替える",
-                "/glbbox predict [ticks]               視点先読みの量を一時変更(動いたときのずれ調整。config: render.prediction.ticks)",
+                "/glbbox profile [秒数|stop]            何が詰まっているかを計測(既定15秒、動き回りながら)。結果はサーバーのログ(latest.log)に出る",
+                "/glbbox predict [ticks]              視点先読みの量を一時変更(動いたときのずれ調整。config: render.prediction.ticks)",
                 "/glbbox snapshot <名前> [x y z]       視点から見える面をPNGに書き出し (plugins/GLBBox/snapshots/)",
                 "/glbbox info|stats|tp|refresh|remove <名前>",
                 "/glbbox list / reload",
@@ -95,6 +96,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                 case "render" -> render(s, a);
                 case "opt" -> opt(s, a);
                 case "unlock" -> unlock(s, a);
+                case "profile" -> profile(s, a);
                 case "frametest" -> frameTest(s, a);
                 case "ctltest" -> ctlTest(s, a);
                 default -> {
@@ -623,6 +625,12 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     saveOpt("render.client-lag-limit", ms);
                     ok(s, "クライアントの遅れの上限: " + (ms <= 0 ? "OFF" : ms + " ms(これを超えたら、追いつくまで更新を止める)"));
                 }
+                case "parallax" -> {
+                    c.parallax = a[2].equalsIgnoreCase("off") ? 0.0 : a[2].equalsIgnoreCase("on") ? 1.0 : Math.max(0.0, Math.min(3.0, Double.parseDouble(a[2])));
+                    saveOpt("render.parallax", c.parallax);
+                    ok(s, "視点ずれの補正(クライアントのシェーダーが、地図を実際のカメラへ寄せる): " + (c.parallax <= 0 ? "OFF" : "ON(奥行きの係数 " + c.parallax + ")")
+                            + "  ※ リソースパックの更新が必要。次の更新から効きます");
+                }
                 case "hidemode" -> {
                     boolean item = a.length > 2 && a[2].equalsIgnoreCase("item");
                     var fsn = plugin.fastSender();
@@ -657,7 +665,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     c.hideByItem = false; saveOpt("render.hide-mode", "entity");
                     c.lodEnabled = false; saveOpt("render.lod", false);
                     c.lodStep = 1.5; saveOpt("render.lod-step", 1.5);
-                    c.hideEmptyFrames = false; c.hideMargin = 3; c.hidePreshow = 0.75; c.toggleBudget = 300; c.tileBudget = 0; c.bundleUpdates = false; c.clientLagLimit = 0.0; c.maxInflightKb = 4096;
+                    c.hideEmptyFrames = false; c.hideMargin = 3; c.hidePreshow = 0.75; c.toggleBudget = 300; c.tileBudget = 0; c.bundleUpdates = false; c.parallax = 0.0; saveOpt("render.parallax", 0.0); c.clientLagLimit = 0.0; c.maxInflightKb = 4096;
                     saveOpt("render.max-inflight-kb", 4096);
                     saveOpt("render.bundle-updates", false);
                     saveOpt("render.client-lag-limit", 0.0);
@@ -676,6 +684,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     info(s, " bundle    : " + (c.bundleUpdates ? "ON" : "OFF") + "   1回の更新ぶんの地図を、クライアントが一度に適用する(一部だけ遅れて欠けるのを防ぐ)   (opt bundle on|off)");
                     info(s, " inflight  : " + (c.maxInflightKb <= 0 ? "OFF" : c.maxInflightKb + " KB") + "   送信待ちの地図データがこれを超えたら、流れるまで更新を止める(送りすぎで切断されるのを防ぐ)   (opt inflight <KB|off>)");
                     info(s, " lag       : " + (c.clientLagLimit <= 0 ? "OFF" : c.clientLagLimit + " ms") + "   クライアントがこれ以上遅れたら、追いつくまで更新を止める(遅れてから超高速で追いつくのを防ぐ)   (opt lag <ms|off>)");
+                    info(s, " parallax  : " + (c.parallax <= 0 ? "OFF" : "ON  (奥行きの係数 " + c.parallax + ")") + "   更新の間も、地図をクライアントで実際のカメラへ寄せる(追従の揺れを減らす)。パックの更新が必要   (opt parallax on|off|<0-3>)");
                     info(s, " hidemode  : " + (c.hideByItem ? "item" : "entity") + "   額縁の隠し方(item = 空アイテムを送る。再表示が軽い)   (opt hidemode item|entity)");
                     info(s, " margin    : " + c.hideMargin + "   絵のある所の周り何タイルの額縁を残すか   (opt margin <0-8>)");
                     info(s, " preshow   : " + (c.hidePreshow < 0 ? "OFF" : c.hidePreshow + " ブロック") + "   回り込む面の額縁を先に見せる   (opt preshow <ブロック|off>)");
@@ -694,6 +703,22 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
     }
 
     /** /glbbox unlock [on|off]: x36 and above stay hidden and refused until this is run. */
+    /** /glbbox profile [seconds|stop]: measures what is the bottleneck; the report goes to the server log. */
+    private void profile(CommandSender s, String[] a) {
+        var p = plugin.profiler();
+        if (a.length >= 2 && a[1].equalsIgnoreCase("stop")) {
+            if (!p.active) { info(s, "計測は実行していません"); return; }
+            p.finish();
+            return;
+        }
+        int sec = 15;
+        if (a.length >= 2) sec = Integer.parseInt(a[1]);
+        if (sec < 3 || sec > 300) { err(s, "秒数は 3〜300 で指定してください"); return; }
+        String e = p.start(s, sec);
+        if (e != null) { err(s, e); return; }
+        ok(s, "計測を開始しました(" + sec + "秒)。箱の周りを動き回ってください。結果はサーバーのログ(latest.log)に [profile] で出ます");
+    }
+
     private void unlock(CommandSender s, String[] a) {
         boolean on = a.length < 2 || !a[1].equalsIgnoreCase("off");
         plugin.cfg().extremeUnlocked = on;
@@ -995,9 +1020,9 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
         String sub = a[0].toLowerCase(Locale.ROOT);
         if (a.length == 2 && NEEDS_BOX.contains(sub)) return filter(plugin.boxes().names(), a[1]);
         if (a.length == 2 && sub.equals("render")) return filter(List.of("cpu", "gpu", "status", "budget"), a[1]);
-        if (a.length == 2 && sub.equals("opt")) return filter(List.of("status", "hide", "lod", "lodstep", "bundle", "inflight", "lag", "hidemode", "margin", "preshow", "toggles", "tiles", "gpuduty", "adapt", "minchange", "reset"), a[1]);
+        if (a.length == 2 && sub.equals("opt")) return filter(List.of("status", "hide", "lod", "lodstep", "parallax", "bundle", "inflight", "lag", "hidemode", "margin", "preshow", "toggles", "tiles", "gpuduty", "adapt", "minchange", "reset"), a[1]);
         if (a.length == 3 && sub.equals("opt") && a[1].equalsIgnoreCase("hidemode")) return filter(List.of("item", "entity"), a[2]);
-        if (a.length == 3 && sub.equals("opt") && (a[1].equalsIgnoreCase("hide") || a[1].equalsIgnoreCase("adapt") || a[1].equalsIgnoreCase("lod") || a[1].equalsIgnoreCase("bundle"))) return filter(List.of("on", "off"), a[2]);
+        if (a.length == 3 && sub.equals("opt") && (a[1].equalsIgnoreCase("hide") || a[1].equalsIgnoreCase("adapt") || a[1].equalsIgnoreCase("lod") || a[1].equalsIgnoreCase("parallax") || a[1].equalsIgnoreCase("bundle"))) return filter(List.of("on", "off"), a[2]);
         if (sub.equals("create") && a.length >= 3) {
             List<String> l = new ArrayList<>(CUBE_MATERIALS);
             l.add("size:");
