@@ -4,6 +4,7 @@ import dev.glbbox.render.FaceGeometry;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
+import org.bukkit.entity.ItemDisplay;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.BlockData;
@@ -61,15 +62,32 @@ public final class BoxBuilder {
         return it;
     }
 
+    /** How many blocks beyond the cube the frames of a box reach: 1 normally, one more per extra layer of upscaled boxes. */
+    public static int reach(BoxData d) {
+        return d.density > 1 ? dev.glbbox.render.ControlBlock.layers(d.density) : 1;
+    }
+
+    /** Upscaled boxes used to hang frames up to two layers further out; look that far so such leftovers are still found. */
+    private static int searchReach(BoxData d) {
+        return d.density > 1 ? 3 : reach(d);
+    }
+
     private static void loadChunks(World w, BoxData d) {
-        for (int cx = (d.ix - 2) >> 4; cx <= (d.ix + d.sx + 1) >> 4; cx++) {
-            for (int cz = (d.iz - 2) >> 4; cz <= (d.iz + d.sz + 1) >> 4; cz++) w.getChunkAt(cx, cz);
+        int r = searchReach(d) + 1;
+        for (int cx = (d.ix - r) >> 4; cx <= (d.ix + d.sx + r - 1) >> 4; cx++) {
+            for (int cz = (d.iz - r) >> 4; cz <= (d.iz + d.sz + r - 1) >> 4; cz++) w.getChunkAt(cx, cz);
         }
     }
 
-    /** Spawns every frame. The cube must already exist (or the temporary barrier fallback is used). */
-    public static int spawnFrames(World w, BoxData d, MapStore store) {
+    /**
+     * Spawns every map holder: one item frame per block cell for density 1. For the upscale modes the maps of one block
+     * face (2x2 for x4, 4x4 for x16) are spread over frames that hang on every facing of the cells next to the face
+     * (6 per cell) and, for x16, of two more layers of cells further out; the resource pack's shader gathers them.
+     * The cube must already exist (or the temporary barrier fallback is used).
+     */
+    public static int spawnFrames(World w, BoxData d, MapStore store, RenderConfig cfg) {
         loadChunks(w, d);
+        if (d.density > 1) return spawnUpscaled(w, d, store);
         Material cube = Material.matchMaterial(d.material, false);
         boolean cubeSolid = cube != null && !cube.isAir() && cube.isSolid();
         // For non-solid / air cubes: temporary barriers so every frame has something to attach to.
@@ -83,7 +101,7 @@ public final class BoxBuilder {
         }
         int spawned = 0;
         try {
-            FaceGeometry[] geo = FaceGeometry.create(d.sx, d.sy, d.sz);
+            FaceGeometry[] geo = FaceGeometry.create(d.sx, d.sy, d.sz, 1);
             int[] base = FaceGeometry.faceBase(geo);
             for (FaceGeometry g : geo) {
                 BlockFace bf = faceOf(g);
@@ -103,7 +121,52 @@ public final class BoxBuilder {
         return spawned;
     }
 
-    private static boolean spawnOne(Block cell, BlockFace facing, ItemStack item, String boxName, int tileIdx) {
+    /** Frame facing for each shader facing code (0 N, 1 S, 2 W, 3 E, 4 UP, 5 DOWN): the slot of a sub-map inside its cell. */
+    private static final BlockFace[] SLOT_FACINGS = {BlockFace.NORTH, BlockFace.SOUTH, BlockFace.WEST, BlockFace.EAST, BlockFace.UP, BlockFace.DOWN};
+
+    /**
+     * Upscale modes: every sub-map of a block face gets its own frame, all inside the face cell. Sub-map (gi, gj) is
+     * frame number gj*k+gi; its facing is (n % 6), so with more than six sub-maps (x16) several fixed frames with the
+     * same facing overlap - they survive that, and every frame stays next to the picture it draws, so the client never
+     * culls it away. The control block at the top-left of the map tells the shader where the picture goes (see
+     * ControlBlock). The block a frame hangs on is borrowed as a temporary barrier while it is created.
+     */
+    private static int spawnUpscaled(World w, BoxData d, MapStore store) {
+        FaceGeometry[] geo = FaceGeometry.create(d.sx, d.sy, d.sz, d.density);
+        int[] base = FaceGeometry.faceBase(geo);
+        int[][] ctl = dev.glbbox.render.ControlBlock.forGeometry(geo, base);
+        int spawned = 0;
+        for (FaceGeometry g : geo) {
+            for (int tr = 0; tr < g.rows; tr++) {
+                for (int tc = 0; tc < g.cols; tc++) {
+                    int idx = base[g.index] + tr * g.cols + tc;
+                    int layer = ctl[idx][4], slot = ctl[idx][5];
+                    int[] cell = g.frameCell(tc, tr);
+                    Block cellBlock = w.getBlockAt(d.ix + cell[0] + g.dx * layer, d.iy + cell[1] + g.dy * layer, d.iz + cell[2] + g.dz * layer);
+                    if (spawnHanging(cellBlock, SLOT_FACINGS[slot], store.item(idx), d.name, idx)) spawned++;
+                }
+            }
+        }
+        return spawned;
+    }
+
+    /** spawnOne with the block behind the frame temporarily made solid if it is not. */
+    private static boolean spawnHanging(Block cell, BlockFace facing, ItemStack item, String boxName, int tileIdx) {
+        Block support = cell.getRelative(facing.getOppositeFace());
+        BlockData prev = null;
+        boolean borrowed = !support.getType().isSolid();
+        if (borrowed) {
+            prev = support.getBlockData();
+            support.setType(Material.BARRIER, false);
+        }
+        try {
+            return spawnOne(cell, facing, item, boxName, tileIdx);
+        } finally {
+            if (borrowed) support.setBlockData(prev, false);
+        }
+    }
+
+    public static boolean spawnOne(Block cell, BlockFace facing, ItemStack item, String boxName, int tileIdx) {
         World w = cell.getWorld();
         // Spawning hanging entities needs a solid neighbour in a horizontal direction; add a temporary one if missing.
         Block temp = null;
@@ -136,42 +199,64 @@ public final class BoxBuilder {
             });
             return true;
         } catch (RuntimeException ex) {
-            return false;
+            // Paper refuses a frame that overlaps another one (x16 puts up to three frames of one facing in a cell);
+            // the /summon command does not check, so let the console summon it.
+            return summonOverlapping(cell, facing, item, boxName, tileIdx);
         } finally {
             if (temp != null) temp.setBlockData(prev, false);
         }
     }
 
-    /** All item frames belonging to a box (loads the needed chunks). */
-    public static List<ItemFrame> findFrames(World w, BoxData d) {
+    private static boolean summonOverlapping(Block cell, BlockFace facing, ItemStack item, String boxName, int tileIdx) {
+        try {
+            if (!(item.getItemMeta() instanceof MapMeta mm) || mm.getMapView() == null) return false;
+            int facingByte = switch (facing) {
+                case DOWN -> 0; case UP -> 1; case NORTH -> 2; case SOUTH -> 3; case WEST -> 4; default -> 5;
+            };
+            String esc = boxName.replace("\\", "\\\\").replace("\"", "\\\"");
+            String cmd = "execute in " + cell.getWorld().getKey() + " run summon glow_item_frame "
+                + cell.getX() + " " + cell.getY() + " " + cell.getZ()
+                + " {Facing:" + facingByte + "b,Fixed:1b,Invisible:1b,Invulnerable:1b,Silent:1b,ItemDropChance:0f,"
+                + "Item:{id:\"minecraft:filled_map\",count:1,components:{\"minecraft:map_id\":" + mm.getMapView().getId() + "}},"
+                + "BukkitValues:{\"" + keyBox + "\":\"" + esc + "\",\"" + keyTile + "\":" + tileIdx + "}}";
+            return org.bukkit.Bukkit.dispatchCommand(org.bukkit.Bukkit.getConsoleSender(), cmd);
+        } catch (RuntimeException ex2) {
+            return false;
+        }
+    }
+
+    /** All map holders (item frames and item displays) belonging to a box (loads the needed chunks). */
+    public static List<Entity> findFrames(World w, BoxData d) {
         loadChunks(w, d);
-        BoundingBox bb = new BoundingBox(d.ix - 1.5, d.iy - 1.5, d.iz - 1.5, d.ix + d.sx + 1.5, d.iy + d.sy + 1.5, d.iz + d.sz + 1.5);
-        Collection<Entity> near = w.getNearbyEntities(bb, e -> e instanceof ItemFrame);
-        List<ItemFrame> out = new ArrayList<>();
+        double m = searchReach(d) + 0.5; // the cells with frames reach `reach` blocks beyond the cube (older upscaled boxes: 3)
+        BoundingBox bb = new BoundingBox(d.ix - m, d.iy - m, d.iz - m, d.ix + d.sx + m, d.iy + d.sy + m, d.iz + d.sz + m);
+        Collection<Entity> near = w.getNearbyEntities(bb, e -> e instanceof ItemFrame || e instanceof ItemDisplay);
+        List<Entity> out = new ArrayList<>();
         for (Entity e : near) {
             String n = e.getPersistentDataContainer().get(keyBox, PersistentDataType.STRING);
-            if (d.name.equals(n)) out.add((ItemFrame) e);
+            if (d.name.equals(n)) out.add(e);
         }
         return out;
     }
 
-    /** Puts the (possibly re-created) maps back into the existing frames, matched by their stored tile index. */
+    /** Puts the (possibly re-created) maps back into the existing holders, matched by their stored tile index. */
     public static int relinkFrames(World w, BoxData d, MapStore store) {
         int n = 0;
-        for (ItemFrame f : findFrames(w, d)) {
-            Integer idx = f.getPersistentDataContainer().get(keyTile, PersistentDataType.INTEGER);
+        for (Entity e : findFrames(w, d)) {
+            Integer idx = e.getPersistentDataContainer().get(keyTile, PersistentDataType.INTEGER);
             if (idx == null || idx < 0 || idx >= d.mapIds.length) continue;
-            f.setItem(store.item(idx), false);
+            if (e instanceof ItemFrame f) f.setItem(store.item(idx), false);
+            else if (e instanceof ItemDisplay id) id.setItemStack(store.item(idx));
             n++;
         }
         return n;
     }
 
     public static int removeFrames(World w, BoxData d) {
-        List<ItemFrame> frames = findFrames(w, d);
-        for (ItemFrame f : frames) {
-            f.setItem(null, false);
-            f.remove();
+        List<Entity> frames = findFrames(w, d);
+        for (Entity e : frames) {
+            if (e instanceof ItemFrame f) f.setItem(null, false);
+            e.remove();
         }
         return frames.size();
     }

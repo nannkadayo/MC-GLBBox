@@ -83,6 +83,9 @@ public final class MapStore {
                 int row = y * 128;
                 for (int x = 0; x < 128; x++) canvas.setPixel(x, y, b[row + x]);
             }
+            // x4 upscale mode: whatever the picture is, the first 8 pixels tell the resource pack's shader where this map goes
+            byte[] ctl = box.controlFor(vs, idx);
+            if (ctl != null) for (int k = 0; k < ctl.length; k++) canvas.setPixel(k, 0, ctl[k]);
         }
     }
 }

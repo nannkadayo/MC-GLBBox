@@ -13,6 +13,7 @@ import dev.glbbox.render.TileRenderer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.util.Vector;
 
@@ -52,6 +53,9 @@ public final class BoxRuntime {
     private final float[] histJobMs = new float[240], histInterval = new float[240], histTick = new float[240], histAge = new float[240];
     private int nJob, nInterval, nTick, nAge;
     private volatile double jobMsEma = 8.0;
+    /** Smoothed number of map updates (patches) one render job sends. */
+    private volatile double patchEma;
+    private long statsPackets, statsNanos;
     private volatile float phasePose, phaseSoup, phaseRaster;
     private volatile boolean tapActive;
     // self-check of the packet-timeline estimate: each estimate is compared, ~120 ms later, with the camera path that the
@@ -104,10 +108,120 @@ public final class BoxRuntime {
         }
     }
 
+    /** What a LOD level needs that does not depend on the viewer (cached per span; dropped when the geometry changes). */
+    private static final class LodShared {
+        final int span;
+        final FaceGeometry[] geo;
+        final int[] base;
+        final int[] fineIdx;     // coarse map index -> index of the (fine) map that stands in for it
+        final boolean[] isRep;   // fine map index -> does it stand in for a coarse map?
+        final byte[][] control;  // fine map index -> header pixels (null if it does not stand in)
+
+        LodShared(int span, FaceGeometry[] geo, int[] base, int[] fineIdx, boolean[] isRep, byte[][] control) {
+            this.span = span; this.geo = geo; this.base = base; this.fineIdx = fineIdx; this.isRep = isRep; this.control = control;
+        }
+    }
+
+    /** One viewer's view of a LOD level: shared tables plus the viewer's own per-face projection buffers. */
+    static final class Lod {
+        final int span;
+        final FaceGeometry[] geo;
+        final int[] base;
+        final int[] fineIdx;
+        final boolean[] isRep;
+        final byte[][] control;
+        final FaceView[] views = new FaceView[FaceGeometry.FACES];
+
+        Lod(LodShared s) {
+            this.span = s.span; this.geo = s.geo; this.base = s.base; this.fineIdx = s.fineIdx; this.isRep = s.isRep; this.control = s.control;
+            for (int i = 0; i < views.length; i++) views[i] = new FaceView(s.geo[i]);
+        }
+    }
+
+    private final java.util.concurrent.ConcurrentHashMap<Integer, LodShared> lodCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private LodShared lodShared(int span) {
+        return lodCache.computeIfAbsent(span, s -> {
+            int n = data.density;
+            FaceGeometry[] cg = FaceGeometry.create(data.sx, data.sy, data.sz, n / s);
+            int[] cb = FaceGeometry.faceBase(cg);
+            int[][] hdr = dev.glbbox.render.ControlBlock.lodHeaders(cg, cb, s, n);
+            FaceGeometry[] fine = geo;
+            int[] fb = faceBase;
+            int[] fineIdx = new int[cb[FaceGeometry.FACES]];
+            boolean[] isRep = new boolean[fb[FaceGeometry.FACES]];
+            byte[][] control = new byte[fb[FaceGeometry.FACES]][];
+            for (FaceGeometry g : cg) {
+                for (int t = 0; t < g.tiles(); t++) {
+                    int tr = t / g.cols, tc = t % g.cols;
+                    int fi = fb[g.index] + (tr * s) * fine[g.index].cols + tc * s;
+                    int ci = cb[g.index] + t;
+                    fineIdx[ci] = fi;
+                    isRep[fi] = true;
+                    int[] h = hdr[ci];
+                    control[fi] = dev.glbbox.render.ControlBlock.pixels(h[0], h[1], h[2], h[3], h[4]);
+                }
+            }
+            return new LodShared(s, cg, cb, fineIdx, isRep, control);
+        });
+    }
+
+    /** Largest divisor of the grid size n that is at most x (at least 1). */
+    private int bestSpan(double x) {
+        int best = 1;
+        for (int s = 2; s <= data.density; s++) if (data.density % s == 0 && s <= x) best = s;
+        return best;
+    }
+
+    /** Main thread: picks the level of detail for a viewer from its distance to the box surface (with hysteresis). */
+    private void updateLod(ViewerState vs, double surfaceDist) {
+        RenderConfig cfg = plugin.cfg();
+        int cur = vs.lod == null ? 1 : vs.lod.span;
+        int want = cur;
+        if (data.density <= 1 || !cfg.lodEnabled || !cfg.hideEmptyFrames || data.debug) {
+            want = 1;
+        } else {
+            double step = cfg.lodStep;
+            int a = bestSpan(surfaceDist / step);
+            if (a > cur) { int b = bestSpan(surfaceDist * 0.92 / step); if (b > cur) want = b; }
+            else if (a < cur) { int b = bestSpan(surfaceDist / 0.92 / step); if (b < cur) want = b; }
+        }
+        if (want != cur) applyLod(vs, want);
+    }
+
+    private void applyLod(ViewerState vs, int span) {
+        Lod nl = span <= 1 ? null : vs.lods.computeIfAbsent(span, s -> new Lod(lodShared(s)));
+        vs.lod = nl;
+        Arrays.fill(vs.needFull, true); // every standing-in map gets a new picture and header
+        vs.wantsRender = true;
+        if (nl != null) {
+            // the maps that no longer stand in for anything show nothing, and their frames go away soon
+            for (int idx = 0; idx < vs.lastSent.length; idx++) {
+                if (nl.isRep[idx]) continue;
+                vs.hasContent[idx] = false;
+                vs.idle[idx] = 20;
+                Patch p = prepareTile(vs, idx, null, controlPixels(idx));
+                if (p != null) sendPatch(p);
+            }
+        }
+    }
+
+    /** The header pixels that belong in map {@code idx} for this viewer. */
+    public byte[] controlFor(ViewerState vs, int idx) {
+        Lod l = vs == null ? null : vs.lod;
+        if (l != null && idx >= 0 && idx < l.control.length && l.control[idx] != null) return l.control[idx];
+        return controlPixels(idx);
+    }
+
     public static final class ViewerState {
         public final UUID id;
         public final byte[][] lastSent;
         final boolean[] needFull;
+        /** Does the tile currently show anything (set by render workers)? Drives which frames the viewer gets to see. */
+        final boolean[] hasContent;
+        /** Main thread only: is the frame of this tile currently hidden from the viewer, and for how many ticks has it been unneeded. */
+        final boolean[] hidden;
+        final short[] idle;
         final FaceView[] views = new FaceView[FaceGeometry.FACES];
         volatile Object conn;
         volatile boolean removed;
@@ -121,12 +235,30 @@ public final class BoxRuntime {
         float lastLx, lastLy, lastLz;
         int age, sinceRefresh;
         volatile boolean wantsRender = true;
+        /** Adaptive rate: 1 = full speed; lowered while the client lags (see RenderConfig.adaptiveRate). */
+        volatile double rate = 1.0;
+        long rateNanos;
+        volatile double lastStallMs;
+        /** Which hiding method the current `hidden` flags were made with (true = empty-item packets). */
+        boolean hiddenByItem;
+        /** Level of detail: null = full resolution. Replaced on the main thread; render jobs read it once. */
+        volatile Lod lod;
+        final java.util.HashMap<Integer, Lod> lods = new java.util.HashMap<>();
         volatile Sample sample;
+        /** Client lag limit: the last measured lag, and how many times a job was held back for this viewer. */
+        volatile double clientLagMs;
+        volatile long lagHolds;
+        /** Bytes of map data handed to the connection and not yet flushed to its socket; and how many jobs that held back. */
+        final java.util.concurrent.atomic.AtomicLong inflight = new java.util.concurrent.atomic.AtomicLong();
+        volatile long inflightHolds;
 
         ViewerState(UUID id, FaceGeometry[] geo, int maps) {
             this.id = id;
             this.lastSent = new byte[maps][];
             this.needFull = new boolean[maps];
+            this.hasContent = new boolean[maps];
+            this.hidden = new boolean[maps];
+            this.idle = new short[maps];
             for (int i = 0; i < views.length; i++) views[i] = new FaceView(geo[i]);
             Arrays.fill(needFull, true);
         }
@@ -151,11 +283,37 @@ public final class BoxRuntime {
 
     /** Rebuilds the face geometry (after a size or orientation change) and drops per-viewer state. */
     public void refreshGeometry() {
-        FaceGeometry[] g = FaceGeometry.create(data.sx, data.sy, data.sz);
+        FaceGeometry[] g = FaceGeometry.create(data.sx, data.sy, data.sz, data.density);
         faceBase = FaceGeometry.faceBase(g);
         geo = g;
+        controlPixels = null;
+        lodCache.clear();
+        for (ViewerState v : viewers.values()) { v.lod = null; v.lods.clear(); }
+        if (data.density > 1) { // x4 upscale mode: every map carries a control block for the shader
+            int[][] c = dev.glbbox.render.ControlBlock.forGeometry(g, faceBase);
+            byte[][] px = new byte[c.length][];
+            for (int i = 0; i < c.length; i++) px[i] = dev.glbbox.render.ControlBlock.pixels(c[i][0], c[i][1], c[i][2], c[i][3], c[i][4]);
+            controlPixels = px;
+        }
         clearViewers();
         dirty = true;
+    }
+
+    /** Per map: the 8 control pixels of the x4 upscale mode, or null for a normal box. */
+    private volatile byte[][] controlPixels;
+
+    /** The control pixels that belong at the top-left of map {@code idx} (null when the box is not upscaled). */
+    public byte[] controlPixels(int idx) {
+        byte[][] c = controlPixels;
+        return c == null || idx < 0 || idx >= c.length ? null : c[idx];
+    }
+
+    /** A copy of the tile with the control pixels written in; a transparent tile (null) becomes a control-only tile. */
+    private static byte[] withControl(byte[] tile, byte[] c) {
+        if (c == null) return tile;
+        byte[] out = tile == null ? new byte[128 * 128] : tile.clone();
+        System.arraycopy(c, 0, out, 0, c.length);
+        return out;
     }
 
     /** Called by the manager after it changed the box dimensions and re-spawned the frames. */
@@ -364,6 +522,7 @@ public final class BoxRuntime {
         vs.removed = true;
         FastMapSender fs = plugin.fastSender();
         Player p = Bukkit.getPlayer(vs.id);
+        showAllFrames(vs, p);
         for (int idx = 0; idx < vs.lastSent.length; idx++) {
             if (vs.lastSent[idx] == null) continue;
             vs.lastSent[idx] = null;
@@ -373,7 +532,212 @@ public final class BoxRuntime {
         }
     }
 
+    // ------------------------------------------------------------------ frame visibility (main thread)
+
+    private Entity[] frameEnts;
+    private volatile int[] frameIds;
+    private volatile Object[] nmsItems;
+    private long frameEntsBuilt;
+
+    /** The item frame entity of every map, found through their stored tile index (null where one is missing). */
+    private Entity[] frameEntities(boolean rebuild) {
+        World w = world();
+        if (w == null) return null;
+        long now = System.nanoTime();
+        if (frameEnts != null && !rebuild) return frameEnts;
+        if (now - frameEntsBuilt < 2_000_000_000L && frameEnts != null) return frameEnts;
+        frameEntsBuilt = now;
+        Entity[] arr = new Entity[data.mapIds.length];
+        for (Entity e : BoxBuilder.findFrames(w, data)) {
+            Integer idx = e.getPersistentDataContainer().get(BoxBuilder.keyTile, org.bukkit.persistence.PersistentDataType.INTEGER);
+            if (idx != null && idx >= 0 && idx < arr.length) arr[idx] = e;
+        }
+        int[] ids = new int[arr.length];
+        for (int i = 0; i < arr.length; i++) ids[i] = arr[i] == null ? -1 : arr[i].getEntityId();
+        frameIds = ids;
+        nmsItems = null; // the maps may have been replaced
+        Entity[] old = frameEnts;
+        frameEnts = arr;
+        // a frame that is the same entity as before keeps its hidden flag (it IS still hidden for that viewer); new ones start visible
+        for (ViewerState v : viewers.values()) {
+            for (int i = 0; i < v.hidden.length; i++) {
+                if (!v.hidden[i]) continue;
+                boolean same = old != null && i < old.length && i < arr.length && old[i] != null && arr[i] != null
+                        && old[i].getUniqueId().equals(arr[i].getUniqueId());
+                if (!same) v.hidden[i] = false;
+            }
+        }
+        return arr;
+    }
+
+    /** Forget the cached frame entities (frames were re-created). */
+    public void frameEntitiesChanged() {
+        frameEnts = null;
+        frameEntsBuilt = 0;
+        for (ViewerState v : viewers.values()) Arrays.fill(v.hidden, false);
+    }
+
+    private void showAllFrames(ViewerState vs, Player p) {
+        Entity[] fe = frameEnts;
+        if (fe == null || p == null || !p.isOnline()) return;
+        for (int i = 0; i < vs.hidden.length && i < fe.length; i++) {
+            if (!vs.hidden[i]) continue;
+            vs.hidden[i] = false;
+            if (fe[i] != null && fe[i].isValid()) showFrame(vs, p, i, fe[i]);
+        }
+    }
+
+    private Object nmsItem(int idx) {
+        FastMapSender fs = plugin.fastSender();
+        if (fs == null) return null;
+        Object[] arr = nmsItems;
+        if (arr == null) {
+            arr = new Object[data.mapIds.length];
+            nmsItems = arr;
+        }
+        Object o = arr[idx];
+        if (o == null) arr[idx] = o = fs.nmsItem(store.item(idx));
+        return o;
+    }
+
+    /** Is the cheap method (empty-item packets) usable and wanted? */
+    private boolean byItem() {
+        FastMapSender fs = plugin.fastSender();
+        return plugin.cfg().hideByItem && fs != null && fs.frameItemsAvailable();
+    }
+
+    private void showFrame(ViewerState vs, Player p, int idx, Entity e) {
+        FastMapSender fs = plugin.fastSender();
+        int[] ids = frameIds;
+        if (vs.hiddenByItem && fs != null && vs.conn != null && ids != null && idx < ids.length && ids[idx] >= 0) {
+            fs.setFrameItem(vs.conn, ids[idx], nmsItem(idx));
+        } else if (p != null) {
+            p.showEntity(plugin, e);
+        }
+    }
+
+    private void hideFrame(ViewerState vs, Player p, int idx, Entity e) {
+        FastMapSender fs = plugin.fastSender();
+        int[] ids = frameIds;
+        if (vs.hiddenByItem && fs != null && vs.conn != null && ids != null && idx < ids.length && ids[idx] >= 0) {
+            fs.setFrameItem(vs.conn, ids[idx], null);
+        } else {
+            p.hideEntity(plugin, e);
+        }
+    }
+
+    /** Render worker: a tile just got a picture and its frame is hidden (item mode): show it now, without waiting for the next tick. */
+    private void showNow(ViewerState vs, int idx) {
+        if (!vs.hiddenByItem || !vs.hidden[idx]) return;
+        FastMapSender fs = plugin.fastSender();
+        int[] ids = frameIds;
+        if (fs == null || vs.conn == null || ids == null || idx >= ids.length || ids[idx] < 0) return;
+        vs.hidden[idx] = false;
+        vs.idle[idx] = 0;
+        fs.setFrameItem(vs.conn, ids[idx], nmsItem(idx));
+    }
+
+    /**
+     * Upscaled boxes have up to thousands of frames, but only the tiles that show something (and their neighbours) matter:
+     * the others are hidden from this viewer, so the client has far fewer entities to draw. A tile that has been empty for a
+     * second goes away; one that gets content (or whose neighbour has) comes back at the next tick. The map data of a hidden
+     * frame is still sent and kept by the client, so a frame that comes back shows the current picture at once.
+     */
+    // diagnostics of the visibility sync (main thread writes, stats reads)
+    private volatile float visMsMax, visMsEma;
+    private volatile int visShowMax, visHideMax;
+    private volatile long visToggles;
+
+    private void syncVisibility(ViewerState vs, Player p) {
+        if (data.density <= 1) return;
+        if (!plugin.cfg().hideEmptyFrames || data.debug) {
+            // hiding switched off at runtime: bring back every frame that is still hidden for this viewer
+            boolean any = false;
+            for (boolean h : vs.hidden) if (h) { any = true; break; }
+            if (any) showAllFrames(vs, p);
+            vs.hiddenByItem = byItem();
+            return;
+        }
+        long t0 = System.nanoTime();
+        int[] counts = new int[2]; // shown, hidden this call
+        try {
+            syncVisibility0(vs, p, counts);
+        } finally {
+            float ms = (System.nanoTime() - t0) / 1e6f;
+            visMsEma = visMsEma * 0.95f + ms * 0.05f;
+            if (ms > visMsMax) visMsMax = ms;
+            if (counts[0] > visShowMax) visShowMax = counts[0];
+            if (counts[1] > visHideMax) visHideMax = counts[1];
+            visToggles += counts[0] + counts[1];
+        }
+    }
+
+    private void syncVisibility0(ViewerState vs, Player p, int[] counts) {
+        Entity[] fe = frameEntities(false);
+        if (fe == null) return;
+        if (vs.hiddenByItem != byItem()) { // the hiding method was changed: undo the old one for this viewer first
+            showAllFrames(vs, p);
+            vs.hiddenByItem = byItem();
+        }
+        FaceGeometry[] g = geo;
+        int[] fb = faceBase;
+        int showBudget = plugin.cfg().toggleBudget;   // frames shown per tick (each show/hide costs the server a spawn/despawn packet burst)
+        int budget = Math.max(10, showBudget / 2);     // frames hidden per tick
+        final Lod lod = vs.lod;
+        final int m = plugin.cfg().hideMargin * (lod == null ? 1 : lod.span); // margin counted in fine tiles
+        final double pre = plugin.cfg().hidePreshow;
+        org.bukkit.Location el = p.getEyeLocation();
+        boolean stale = false;
+        for (FaceGeometry f : g) {
+            int cols = f.cols, rows = f.rows, base = fb[f.index];
+            // how far the eye is outside this face's plane (negative: behind it)
+            double outside = f.dx > 0 ? el.getX() - (data.ix + data.sx) : f.dx < 0 ? data.ix - el.getX()
+                    : f.dy > 0 ? el.getY() - (data.iy + data.sy) : f.dy < 0 ? data.iy - el.getY()
+                    : f.dz > 0 ? el.getZ() - (data.iz + data.sz) : data.iz - el.getZ();
+            double vOut = f.dx > 0 ? vs.vx : f.dx < 0 ? -vs.vx : f.dy > 0 ? vs.vy : f.dy < 0 ? -vs.vy : f.dz > 0 ? vs.vz : -vs.vz;
+            // close to the plane, or about to cross it: clearly heading for it (> 0.3 blocks/s), within 1.5 blocks, and there within ~0.35 s
+            final boolean near = pre >= 0 && (outside > -pre || (vOut > 0.3 && outside > -1.5 && outside + vOut * 0.35 > 0));
+            for (int r = 0; r < rows; r++) {
+                for (int c = 0; c < cols; c++) {
+                    int idx = base + r * cols + c;
+                    if (idx >= fe.length) continue;
+                    boolean rep = lod == null || lod.isRep[idx];
+                    boolean want = near && rep;
+                    for (int dr = -m; rep && dr <= m && !want; dr++) {
+                        int rr = r + dr;
+                        if (rr < 0 || rr >= rows) continue;
+                        for (int dc = -m; dc <= m; dc++) {
+                            int cc = c + dc;
+                            if (cc >= 0 && cc < cols && vs.hasContent[base + rr * cols + cc]) { want = true; break; }
+                        }
+                    }
+                    Entity e = fe[idx];
+                    if (e == null || !e.isValid()) stale = true;
+                    if (want) {
+                        vs.idle[idx] = 0;
+                        if (vs.hidden[idx] && showBudget > 0) {
+                            showBudget--;
+                            vs.hidden[idx] = false;
+                            counts[0]++;
+                            if (e != null && e.isValid()) showFrame(vs, p, idx, e);
+                        }
+                    } else if (!vs.hidden[idx]) {
+                        if (vs.idle[idx] < 20) vs.idle[idx]++;
+                        else if (budget > 0 && e != null && e.isValid()) {
+                            budget--;
+                            counts[1]++;
+                            vs.hidden[idx] = true;
+                            hideFrame(vs, p, idx, e);
+                        }
+                    }
+                }
+            }
+        }
+        if (stale) frameEntities(true); // frames were re-created or unloaded: look them up again (at most every 2 s)
+    }
+
     public void shutdown() {
+        for (ViewerState v : viewers.values()) showAllFrames(v, Bukkit.getPlayer(v.id));
         generation++;
         clearViewers();
     }
@@ -463,6 +827,13 @@ public final class BoxRuntime {
                 eyes.add(new EyeSnap(vs, pex - data.ix, pey - data.iy, pez - data.iz,
                         (float) dir.getX(), (float) dir.getY(), (float) dir.getZ()));
 
+                {
+                    double ddx = Math.max(Math.max(data.ix - ex, 0), ex - (data.ix + data.sx));
+                    double ddy = Math.max(Math.max(data.iy - ey, 0), ey - (data.iy + data.sy));
+                    double ddz = Math.max(Math.max(data.iz - ez, 0), ez - (data.iz + data.sz));
+                    updateLod(vs, Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz));
+                }
+                syncVisibility(vs, p);
                 vs.age++;
                 vs.sinceRefresh++;
                 if (vs.sinceRefresh >= cfg.refreshTicks || vs.age == 10 || vs.age == 25) {
@@ -517,6 +888,14 @@ public final class BoxRuntime {
             if (sm == null || vs.removed || now - sm.nanos > 500_000_000L) continue;
             MotionTaps tapsNow = plugin.taps();
             MotionTaps.Tap tap = tapsNow == null ? null : tapsNow.tap(vs.id);
+            if (cfg.maxInflightKb > 0 && vs.inflight.get() > cfg.maxInflightKb * 1024L) { vs.inflightHolds++; continue; }
+            if (cfg.clientLagLimit > 0 && tap != null) {
+                // keep probing even while holding back, so the measurement can fall again once the client has caught up
+                tap.pingIfDue(now, plugin.fastSender(), vs.conn, 25_000_000L);
+                double lag = tap.lagMs(now);
+                vs.clientLagMs = lag;
+                if (lag > cfg.clientLagLimit) { vs.lagHolds++; continue; }
+            }
             double[] exact = null;
             if (cfg.predictionEnabled && tap != null) {
                 double nowS = now * 1e-9;
@@ -559,6 +938,30 @@ public final class BoxRuntime {
 
         int fps = data.fps > 0 ? data.fps : cfg.fps;
         double interval = 1e9 / Math.max(1, fps) * cfg.lodDivisorFor(nearest);
+        if (cfg.adaptiveRate) {
+            // a client that is busy with a backlog of map updates sends no end-of-tick packets: back off before the backlog grows
+            double scale = 1.0;
+            MotionTaps tapsA = plugin.taps();
+            for (EyeSnap e : eyes) {
+                MotionTaps.Tap tp = tapsA == null ? null : tapsA.tap(e.vs().id);
+                if (tp == null || tp.lastTickEnd == 0) continue;
+                ViewerState v = e.vs();
+                double stallMs = (now - tp.lastTickEnd) * 1e-6;
+                v.lastStallMs = stallMs;
+                if (now - v.rateNanos > 100_000_000L) {
+                    v.rateNanos = now;
+                    if (stallMs > 90) v.rate = Math.max(0.1, v.rate * 0.85);
+                    else if (stallMs < 65) v.rate = Math.min(1.0, v.rate * 1.03);
+                }
+                if (stallMs > 300) return; // the client is not ticking at all right now: send nothing more until it is
+                scale = Math.min(scale, v.rate);
+            }
+            interval /= scale;
+        }
+        // the client rebuilds and uploads a whole texture for every map update: keep the updates per second within the budget
+        if (cfg.tileBudget > 0) interval = Math.max(interval, patchEma / cfg.tileBudget * 1e9);
+        // GPU backend: leave the GPU to the game for the rest of the time (our kernels and the game's frames cannot run at once)
+        if (cfg.gpuDuty > 0 && plugin.gpu() != null) interval = Math.max(interval, jobMsEma * 1e6 / cfg.gpuDuty);
         if (now - lastJobStart < interval * 0.85) return;
 
         int baseSs = data.ss > 0 ? Math.max(1, Math.min(4, data.ss)) : cfg.supersampling;
@@ -605,6 +1008,7 @@ public final class BoxRuntime {
 
     private void runJob(ModelState st, double time, List<EyeSnap> eyes, RenderParams rp, int gen) {
         long t0 = System.nanoTime();
+        final dev.glbbox.gpu.GpuRenderer.Frame[] frameHolder = new dev.glbbox.gpu.GpuRenderer.Frame[1];
         try {
             long p0 = System.nanoTime();
             st.pose.evaluate(st.anim, time, st.placement, st.soup.pos, st.soup.nrm);
@@ -619,16 +1023,34 @@ public final class BoxRuntime {
             List<ForkJoinTask<?>> faceTasks = new ArrayList<>();
             int[] tileCount = {0};
             final java.util.concurrent.ConcurrentLinkedQueue<Patch> patches = new java.util.concurrent.ConcurrentLinkedQueue<>();
+            // GPU backend: the soup is uploaded once per job; faces then render their tiles on the GPU
+            final dev.glbbox.gpu.GpuRenderer gpuR = plugin.gpu();
+            if (gpuR != null) {
+                try {
+                    frameHolder[0] = gpuR.beginFrame(st.soup, plugin.palette());
+                } catch (Throwable ex) {
+                    plugin.gpuFailed(ex);
+                }
+            }
+            final dev.glbbox.gpu.GpuRenderer.Frame gpuFrame = frameHolder[0];
             for (EyeSnap e : eyes) {
                 final ViewerState vs = e.vs;
-                for (FaceGeometry g : gg) {
-                    final FaceView fv = vs.views[g.index];
+                // debug (quality mindist): one virtual eye for ALL faces, kept off the box, so faces seen together still join up
+                final double[] renderEye = dev.glbbox.render.EyeClamp.pushOut(new double[]{e.ex, e.ey, e.ez},
+                        data.sx, data.sy, data.sz, data.minEyeDist);
+                final Lod lod = vs.lod; // level of detail for this viewer in this job (null = full resolution)
+                final FaceGeometry[] gv = lod == null ? gg : lod.geo;
+                final int[] fbv = lod == null ? fb : lod.base;
+                final FaceView[] views = lod == null ? vs.views : lod.views;
+                for (FaceGeometry g : gv) {
+                    final FaceView fv = views[g.index];
                     if (fv.g.tiles() != g.tiles() || vs.lastSent.length != fb[FaceGeometry.FACES]) continue;
-                    boolean front = fv.setup(e.ex, e.ey, e.ez);
+                    boolean front = fv.setup(renderEye[0], renderEye[1], renderEye[2]);
+                    fv.setRealEye(e.ex, e.ey, e.ez); // which tiles are in view is decided from the real eye
                     if (!front) {
                         for (int tile = 0; tile < g.tiles(); tile++) {
-                            int idx = fb[g.index] + tile;
-                            if (vs.lastSent[idx] != null) { Patch bp = prepareTile(vs, idx, null); if (bp != null) patches.add(bp); }
+                            int idx = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
+                            if (vs.lastSent[idx] != null) { Patch bp = prepareTile(vs, idx, null, lod == null ? controlPixels(idx) : lod.control[idx]); if (bp != null) patches.add(bp); }
                         }
                         continue;
                     }
@@ -638,6 +1060,20 @@ public final class BoxRuntime {
                     faceTasks.add(ForkJoinTask.adapt(() -> {
                         fv.project(st.soup);
                         fv.bin(st.soup, wanted);
+                        if (gpuFrame != null) {
+                            try {
+                                byte[][] out = gpuR.renderTiles(gpuFrame, fv, wanted, rp);
+                                for (int tile = 0; tile < g.tiles(); tile++) {
+                                    if (!wanted[tile] || gen != generation) continue;
+                                    int fi = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
+                                    Patch tp = prepareTile(vs, fi, out[tile], lod == null ? controlPixels(fi) : lod.control[fi]);
+                                    if (tp != null) patches.add(tp);
+                                }
+                                return;
+                            } catch (Throwable ex) {
+                                plugin.gpuFailed(ex); // this face is redone on the CPU below
+                            }
+                        }
                         List<ForkJoinTask<?>> tiles = new ArrayList<>(16);
                         for (int tile = 0; tile < g.tiles(); tile++) {
                             if (!wanted[tile]) continue;
@@ -649,7 +1085,11 @@ public final class BoxRuntime {
                                     TILE.set(tr);
                                 }
                                 byte[] d = tr.render(fv, tl, st.soup, rp);
-                                if (gen == generation) { Patch tp = prepareTile(vs, fb[g.index] + tl, d); if (tp != null) patches.add(tp); }
+                                if (gen == generation) {
+                                    int fi = lod == null ? fb[g.index] + tl : lod.fineIdx[fbv[g.index] + tl];
+                                    Patch tp = prepareTile(vs, fi, d, lod == null ? controlPixels(fi) : lod.control[fi]);
+                                    if (tp != null) patches.add(tp);
+                                }
                             }));
                         }
                         ForkJoinTask.invokeAll(tiles);
@@ -660,13 +1100,17 @@ public final class BoxRuntime {
             for (ForkJoinTask<?> t : faceTasks) t.join();
             phaseRaster = (System.nanoTime() - p2) / 1e6f;
             // all tiles of this frame go out back-to-back so the client applies them in the same render frame
-            for (Patch p : patches) sendPatch(p);
+            sendPatches(patches);
+            patchEma = patchEma * 0.7 + patches.size() * 0.3;
             lastTiles = tileCount[0];
             lastError = null;
         } catch (Throwable t) {
             lastError = t.toString();
             plugin.getLogger().warning("Render job failed for box '" + data.name + "': " + t);
         } finally {
+            if (frameHolder[0] != null) {
+                try { frameHolder[0].close(); } catch (Throwable ignored) { }
+            }
             lastJobMillis = (System.nanoTime() - t0) / 1_000_000L;
             put(histJobMs, nJob++, (System.nanoTime() - t0) / 1e6f);
             jobMsEma = jobMsEma * 0.8 + ((System.nanoTime() - t0) / 1e6) * 0.2;
@@ -698,7 +1142,14 @@ public final class BoxRuntime {
      * changed-rectangle payload. {@code d == null} means "fully transparent". Thread-safe per (viewer, idx).
      */
     private Patch prepareTile(ViewerState vs, int idx, byte[] d) {
+        return prepareTile(vs, idx, d, controlFor(vs, idx));
+    }
+
+    private Patch prepareTile(ViewerState vs, int idx, byte[] d, byte[] ctl) {
         if (vs.removed) return null;
+        vs.hasContent[idx] = d != null;
+        if (d != null) showNow(vs, idx);
+        d = withControl(d, ctl); // x4 upscale mode: the control block must survive every update, even of a clear tile
         byte[] last = vs.lastSent[idx];
         boolean full = vs.needFull[idx];
         if (d == null && last == null) {
@@ -711,11 +1162,12 @@ public final class BoxRuntime {
         int x0 = 0, y0 = 0, w = 128, h = 128;
         byte[] payload = b;
         if (!full) {
-            int minX = 128, minY = 128, maxX = -1, maxY = -1;
+            int minX = 128, minY = 128, maxX = -1, maxY = -1, changed = 0;
             for (int y = 0; y < 128; y++) {
                 int row = y * 128;
                 for (int x = 0; x < 128; x++) {
                     if (a[row + x] != b[row + x]) {
+                        changed++;
                         if (x < minX) minX = x;
                         if (x > maxX) maxX = x;
                         if (y < minY) minY = y;
@@ -724,6 +1176,8 @@ public final class BoxRuntime {
                 }
             }
             if (maxX < 0) return null;
+            // a tiny change is not worth a whole texture rebuild on the client: keep it for a later update (the periodic full refresh catches up)
+            if (changed < plugin.cfg().minChange) return null;
             x0 = minX; y0 = minY; w = maxX - minX + 1; h = maxY - minY + 1;
             if (w != 128 || h != 128) {
                 payload = new byte[w * h];
@@ -735,14 +1189,58 @@ public final class BoxRuntime {
         return new Patch(vs, idx, x0, y0, w, h, payload);
     }
 
+    /** All the patches of one job: as one bundle per viewer when render.bundle-updates is on, else one packet each. */
+    private void sendPatches(java.util.Collection<Patch> patches) {
+        FastMapSender fs = plugin.fastSender();
+        if (!plugin.cfg().bundleUpdates || fs == null || !fs.bundleAvailable()) {
+            for (Patch p : patches) sendPatch(p);
+            return;
+        }
+        java.util.Map<ViewerState, List<Patch>> byViewer = new java.util.LinkedHashMap<>();
+        for (Patch p : patches) byViewer.computeIfAbsent(p.vs, k -> new ArrayList<>()).add(p);
+        for (Map.Entry<ViewerState, List<Patch>> en : byViewer.entrySet()) {
+            ViewerState vs = en.getKey();
+            if (vs.removed) continue;
+            Object conn = vs.conn;
+            List<Object> pkts = new ArrayList<>(en.getValue().size());
+            boolean ok = conn != null;
+            if (ok) {
+                for (Patch p : en.getValue()) {
+                    Object pk = fs.buildPacket(data.mapIds[p.idx], p.x, p.y, p.w, p.h, p.payload);
+                    if (pk == null) { ok = false; break; }
+                    pkts.add(pk);
+                }
+            }
+            if (ok) {
+                // the bundle holds at most 4096 packets; a job has far fewer, but split anyway
+                for (int i = 0; ok && i < pkts.size(); i += 2048) {
+                    int to = Math.min(pkts.size(), i + 2048);
+                    long bytes = 0;
+                    for (int j = i; j < to; j++) { Patch pj = en.getValue().get(j); bytes += pj.payload.length + 24L; }
+                    final long sz = bytes;
+                    vs.inflight.addAndGet(sz);
+                    ok = fs.sendBundle(conn, pkts.subList(i, to), () -> vs.inflight.addAndGet(-sz));
+                    if (!ok) vs.inflight.addAndGet(-sz);
+                }
+            }
+            if (ok) { packetsSent += pkts.size(); continue; }
+            for (Patch p : en.getValue()) sendPatch(p);
+        }
+    }
+
     private void sendPatch(Patch p) {
         ViewerState vs = p.vs;
         if (vs.removed) return;
         FastMapSender fs = plugin.fastSender();
         Object conn = vs.conn;
-        if (fs != null && conn != null && fs.send(conn, data.mapIds[p.idx], p.x, p.y, p.w, p.h, p.payload)) {
-            packetsSent++;
-            return;
+        if (fs != null && conn != null) {
+            final long sz = p.payload.length + 24L;
+            vs.inflight.addAndGet(sz);
+            if (fs.send(conn, data.mapIds[p.idx], p.x, p.y, p.w, p.h, p.payload, () -> vs.inflight.addAndGet(-sz))) {
+                packetsSent++;
+                return;
+            }
+            vs.inflight.addAndGet(-sz);
         }
         fallbackSends++;
         final int fi = p.idx;
@@ -796,13 +1294,42 @@ public final class BoxRuntime {
             MotionTaps.Tap tp = tt == null ? null : tt.tap(vs.id);
             Player pp = Bukkit.getPlayer(vs.id);
             if (tp != null && pp != null) l.add(String.format("ping: Player#getPing()=%d ms (tick-quantised)  measured network RTT=%s", pp.getPing(), Double.isNaN(tp.rttSec) ? "n/a yet (needs a keep-alive, ~15 s)" : String.format("%.1f ms", tp.rttSec * 1000)));
+            if (plugin.cfg().maxInflightKb > 0) l.add(String.format("data queued for the connection: %d KB now (limit %d KB), jobs held back so far: %d", vs.inflight.get() / 1024, plugin.cfg().maxInflightKb, vs.inflightHolds));
+            if (plugin.cfg().clientLagLimit > 0) l.add(String.format("client lag: %.0f ms now (limit %.0f ms), jobs held back so far: %d", vs.clientLagMs, plugin.cfg().clientLagLimit, vs.lagHolds));
             if (tp != null) l.add(String.format("tap: packets=%d moves=%d lastMove=%.0fms ago ready=%s lastClass=%s", tp.packets, tp.moves, (System.nanoTime() - tp.lastNanos) / 1e6, tp.predictor.ready(System.nanoTime() * 1e-9), tp.lastClass));
         }
         l.add(summary("eye estimate error 3D        ", histEyeErr, nEyeErr, "%.3f", "blocks"));
         l.add(summary("eye estimate error horizontal", histEyeErrH, nEyeErr, "%.3f", "blocks"));
         l.add("eye source: " + (tapActive ? "packet-arrival timeline (exact)" : "tick samples + velocity (fallback)"));
+        var gpuR = plugin.gpu();
+        l.add("backend=" + (gpuR != null ? "GPU (" + gpuR.deviceName() + String.format(", last frame %.1f ms)", gpuR.lastMs) : "CPU")
+                + (plugin.gpuNote().isEmpty() ? "" : "  [gpu note: " + plugin.gpuNote() + "]"));
         l.add("supersampling now=" + lastSsUsed + " (motion mode lowers it above " + plugin.cfg().motionSpeed + " blocks/s)  jobEma=" + String.format("%.1f", jobMsEma) + "ms");
         l.add("viewers=" + viewers.size() + " tiles/job=" + lastTiles + " packets=" + packetsSent + " fallbackSends=" + fallbackSends);
+        {
+            long nowN = System.nanoTime();
+            double perSec = statsNanos == 0 ? 0 : (packetsSent - statsPackets) / ((nowN - statsNanos) * 1e-9);
+            statsPackets = packetsSent;
+            statsNanos = nowN;
+            int budget = plugin.cfg().tileBudget;
+            if (plugin.cfg().adaptiveRate) {
+                for (ViewerState v : viewers.values())
+                    l.add(String.format("adaptive rate: speed %.0f%%, client tick gap now %.0f ms (normal 50)", v.rate * 100, v.lastStallMs));
+            }
+            l.add(String.format("client load: %.0f map updates per job, ~%.0f updates/s since the last stats (each = one 128x128 texture rebuilt by the client); budget %s",
+                    patchEma, perSec, budget > 0 ? budget + "/s" : "off"));
+        }
+        for (ViewerState v : viewers.values()) {
+            int hid = 0;
+            for (boolean h : v.hidden) if (h) hid++;
+            l.add("level of detail: span " + (v.lod == null ? 1 : v.lod.span) + " (1 = full resolution)" + (plugin.cfg().lodEnabled ? "" : " [lod off]"));
+            l.add("frames shown to viewer: " + (v.hidden.length - hid) + " / " + v.hidden.length + (data.density > 1 && plugin.cfg().hideEmptyFrames ? "" : " (hiding off)"));
+        }
+        if (data.density > 1 && plugin.cfg().hideEmptyFrames) {
+            l.add(String.format("frame show/hide on the server thread: avg %.2f ms/tick, worst %.1f ms since last stats; worst tick showed %d, hid %d; %d toggles in total",
+                    visMsEma, visMsMax, visShowMax, visHideMax, visToggles));
+            visMsMax = 0; visShowMax = 0; visHideMax = 0;
+        }
         return l;
     }
 
@@ -812,7 +1339,8 @@ public final class BoxRuntime {
         List<String> l = new ArrayList<>();
         ModelState st = ms;
         l.add("world=" + data.worldName + " origin=" + data.ix + "," + data.iy + "," + data.iz + " size=" + data.sx + "x" + data.sy + "x" + data.sz
-                + " maps=" + data.mapCount() + " cube=" + data.material);
+                + " maps=" + data.mapCount() + " density=" + data.density + " (" + 128 * data.density + "px/block"
+                + (plugin.cfg().levelOf(data.density) > 0 ? ", lv" + plugin.cfg().levelOf(data.density) : "") + ") cube=" + data.material);
         l.add("model=" + (data.model == null ? "(none)" : data.model)
                 + (currentModel != null ? " tris=" + currentModel.triCount + " verts=" + currentModel.vertexCount
                 + " anims=" + currentModel.anims.length : ""));
@@ -826,7 +1354,8 @@ public final class BoxRuntime {
                 + " rotation=" + data.yaw + "," + data.pitch + "," + data.roll);
         l.add("ss=" + (data.ss > 0 ? data.ss : plugin.cfg().supersampling) + " dither=" + data.dither
                 + " fps=" + (data.fps > 0 ? data.fps : plugin.cfg().fps)
-                + " background=" + (data.background < 0 ? "transparent" : String.format("#%06X", data.background)));
+                + " background=" + (data.background < 0 ? "transparent" : String.format("#%06X", data.background))
+                + " mindist=" + (data.minEyeDist > 0 ? data.minEyeDist + " blocks" : "off"));
         l.add("viewers=" + viewers.size() + " lastJob=" + lastJobMillis + "ms tiles=" + lastTiles
                 + " packets=" + packetsSent + " fallbackSends=" + fallbackSends
                 + (lastError != null ? " ERROR=" + lastError : ""));

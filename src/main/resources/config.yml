@@ -3,6 +3,10 @@
 render:
   # Render worker threads. 0 = automatic (half of the CPU cores, max 8).
   threads: 0
+  # Tile renderer: "cpu" or "gpu" (OpenCL; needs a GPU driver with OpenCL 1.2 and 64-bit atomics).
+  # Switch while running with "/glbbox render gpu" / "/glbbox render cpu" (not saved). If the GPU cannot be used
+  # (or fails while rendering) the plugin logs it and goes back to the CPU by itself.
+  backend: cpu
   # Maximum animation/projection updates per second (1-60). Above 20 the viewer's eye is extrapolated between
   # the 20 Hz position updates, which removes most of the jitter while moving (costs CPU and bandwidth).
   fps: 30
@@ -64,6 +68,38 @@ lighting:
   exposure: 1.0
   # Direction towards the key light in world axes (+x east, +y up, +z south).
   light-direction: [-0.45, 0.80, -0.40]
+
+# (render.hide-empty-frames, default false: in upscaled boxes the frames of tiles without picture are hidden from the viewer,
+# so the client has far fewer item frames to draw. Set false to keep every frame visible.
+# render.client-tile-budget (default 0 = off): at most this many map updates per second per viewer. Every update makes the client
+# rebuild and upload a 128x128 texture; thousands per second (upscaled boxes) can stall the client. Try 3000-8000. /glbbox render budget <n|off>
+# render.frame-toggles-per-tick (default 300): at most this many frames are shown per tick and viewer (hiding: half of it).
+# render.min-changed-pixels (default 0 = off): a tile whose picture changed in fewer pixels than this is not sent yet. Fewer updates, so the
+# client rebuilds fewer textures. Try 20-100. /glbbox opt minchange <n>
+# render.adaptive-rate (default false): slow the updates while the client falls behind. A client that works through a backlog of map
+# updates stops sending its end-of-tick packets; the plugin watches those and backs off. /glbbox opt adapt on|off
+# render.gpu-duty (default 0 = off): with the GPU backend, at most this share (0-1) of the time is spent on our rendering, so the game can use the GPU
+# for the rest. Try 0.25. /glbbox opt gpuduty <0-1|off>
+# render.lod (default false): far from an upscaled box a viewer gets maps that each cover 2x2, 3x3 ... fine cells, so the client has 4-36x fewer
+# frames to draw and maps to update. Needs render.hide-empty-frames. render.lod-step (default 1.5): blocks of distance per step. /glbbox opt lod on|off
+# render.bundle-updates (default false): send all the maps of one render job to a viewer as ONE bundle packet. The client then applies them
+# in the same game task, so no frame shows part of a job updated and the rest not (tiles that are late / missing for a moment). /glbbox opt bundle on|off
+# render.max-inflight-kb (default 4096, 0 = off): no new render job for a viewer while this much map data is queued for its connection and not yet flushed
+# to the socket. The maps of a job are encoded (and compressed) on the connection's one network thread; if they come faster than that thread or the
+# client can take them, the queue grows without limit, the keep-alive ends up behind it and the player is kicked ("keepalive timeout"). /glbbox opt inflight <KB|off>
+# render.client-lag-limit (default 0 = off): ms. A viewer whose client is more than this far behind with applying what it was sent (measured with
+# pings that the client answers from its main thread) gets no new render job until it has caught up, so the backlog never builds up and is worked off
+# in a burst ("late, then suddenly very fast"). Try 80. /glbbox opt lag <ms|off>
+# render.hide-mode (default entity): entity = Player#hideEntity; item = send an empty item to that viewer instead (the frame entity stays on the
+# client, so showing it again costs no spawn). /glbbox opt hidemode item|entity
+# render.hide-preshow-distance (default 0.75): frames of a face stay shown while the viewer is this close to the face's plane
+# (or will reach it within ~0.6 s), so walking round to that face does not have to spawn hundreds of frames first.
+# Larger values show far more frames and cost client FPS.
+# render.hide-empty-margin (default 3): tiles around a picture tile that keep their frame, so the picture never outruns it.)
+
+# Box quality levels are chosen per box, not here: "/glbbox create <box> x4" (or lv:2) and "/glbbox density <box> 2".
+# Level 2 = "x4 upscale": 2x2 maps per block face (256 px/block instead of 128). It needs the resource pack
+# glbbox_mapctl on every client (a shader that lays the maps out); without it the four maps of a block overlap.
 
 frames:
   # Distance of the displayed map plane from the box surface. Invisible item frames draw the map flush with the wall (1/128 block).

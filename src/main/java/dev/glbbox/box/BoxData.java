@@ -15,6 +15,12 @@ public final class BoxData {
     public int ix, iy, iz;
     /** Volume size in blocks (>= 1 each, no upper limit). */
     public int sx = 3, sy = 3, sz = 3;
+    /**
+     * Quality level = maps per block along each axis. 1 = standard (one item frame per block cell, 128 px/block);
+     * 2 = x4 upscale (2 x 2 maps per block face, 256 px/block): four frames hang in each cell, one per horizontal
+     * facing, and the resource pack's shader lays their maps out (see ControlBlock).
+     */
+    public int density = 1;
     public String material = "GLASS";
     /** Map ids of the 54 tiles; -1 = not created yet (0 is a valid id). */
     public int[] mapIds = newIds(54);
@@ -43,6 +49,8 @@ public final class BoxData {
     public int fps = 0;
     /** -1 = transparent, otherwise 0xRRGGBB. */
     public int background = -1;
+    /** Debug: render for a virtual eye never closer than this to a face plane (blocks); 0 = off. See FaceView.setup. */
+    public double minEyeDist = 0;
     public boolean debug = false;
 
     public static int[] newIds(int n) {
@@ -52,7 +60,7 @@ public final class BoxData {
     }
 
     public int mapCount() {
-        return dev.glbbox.render.FaceGeometry.mapCount(sx, sy, sz);
+        return dev.glbbox.render.FaceGeometry.mapCount(sx, sy, sz, density);
     }
 
     public void save(ConfigurationSection s) {
@@ -62,6 +70,7 @@ public final class BoxData {
         s.set("y", iy);
         s.set("z", iz);
         s.set("size", List.of(sx, sy, sz));
+        s.set("density", density);
         s.set("material", material);
         s.set("maps", java.util.Arrays.stream(mapIds).boxed().toList());
         s.set("model", model);
@@ -80,6 +89,7 @@ public final class BoxData {
         s.set("dither", dither);
         s.set("fps", fps);
         s.set("background", background);
+        s.set("min-eye-distance", minEyeDist);
         s.set("debug", debug);
     }
 
@@ -102,6 +112,9 @@ public final class BoxData {
             d.sy = Math.max(1, size.get(1));
             d.sz = Math.max(1, size.get(2));
         }
+        // 1 = standard, 2 = x4, 3 = x9, 4 = x16, 5 = x25, 6 = x36 "hyper" upscale (k x k maps per block face); other values came from an abandoned experiment: use the next lower one
+        int saved = Math.max(1, s.getInt("density", 1));
+        d.density = Math.min(saved, 6);
         d.mapIds = newIds(d.mapCount());
         d.material = s.getString("material", "GLASS");
         List<Integer> maps = s.getIntegerList("maps");
@@ -124,6 +137,7 @@ public final class BoxData {
         d.dither = s.getDouble("dither", 1.0);
         d.fps = s.getInt("fps", 0);
         d.background = s.getInt("background", -1);
+        d.minEyeDist = Math.max(0, s.getDouble("min-eye-distance", 0));
         d.debug = s.getBoolean("debug", false);
         return d;
     }

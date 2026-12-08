@@ -1,0 +1,157 @@
+"""Offline check of glbbox_mapctl/.../text.vsh: the same maths as the shader (facing detection, control-block decode,
+re-placement), fed with the vertices ItemFrameRenderer/MapRenderer (26.3) produce.
+  * the facing table is cross-checked against an independent model of the PoseStack transform chain
+  * every physical facing x every display facing x grid sizes: corners must form the right sub-square on the display plane
+    with the same winding as a vanilla frame facing that way (otherwise back-face culling would hide it)
+  * maps without a valid control block must be left alone
+Run:  python -I simulate_mapctl.py   (standard library only)"""
+import math, random, struct
+
+def f32(x): return struct.unpack("f", struct.pack("f", x))[0]
+def frac(x): return x - math.floor(x)
+
+MAP_PLANE = 1.01 / 128.0
+MAP_REACH = 0.5 - MAP_PLANE
+TOL = 0.0015
+DIR = [(0,0,-1), (0,0,1), (-1,0,0), (1,0,0), (0,1,0), (0,-1,0)]            # N S W E U D
+U = [(-1,0,0), (1,0,0), (0,0,1), (0,0,-1), (1,0,0), (1,0,0)]
+V = [(0,-1,0), (0,-1,0), (0,-1,0), (0,-1,0), (0,0,1), (0,0,-1)]
+NAMES = ["NORTH", "SOUTH", "WEST", "EAST", "UP", "DOWN"]
+BASES = [29, 8, 4, 7, 12, 18, 16, 15, 33, 31, 20, 21, 22, 10, 35, 25]
+RGB = {29: (25,25,25), 8: (255,255,255), 4: (255,0,0), 7: (0,124,0), 12: (64,64,255), 18: (229,229,51), 16: (178,76,216),
+       15: (216,127,51), 33: (0,217,58), 31: (92,219,213), 20: (242,127,165), 21: (76,76,76), 22: (153,153,153),
+       10: (151,109,77), 35: (112,2,0), 25: (51,76,178)}
+REF = [tuple(c / 255.0 for c in RGB[b]) for b in BASES]
+
+# ---- independent model of ItemFrameRenderer.submit + MapRenderer (invisible frame, rotation 0) --------------------
+def rx(a): c, s = math.cos(math.radians(a)), math.sin(math.radians(a)); return [[1,0,0],[0,c,-s],[0,s,c]]
+def ry(a): c, s = math.cos(math.radians(a)), math.sin(math.radians(a)); return [[c,0,s],[0,1,0],[-s,0,c]]
+def rz(a): c, s = math.cos(math.radians(a)), math.sin(math.radians(a)); return [[c,-s,0],[s,c,0],[0,0,1]]
+def mm(a, b): return [[sum(a[i][k]*b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+def mv(m, v): return [sum(m[i][k]*v[k] for k in range(3)) for i in range(3)]
+YROT = {0: 180.0, 1: 0.0, 2: 90.0, 3: 270.0}
+VERTS = [((0,128,-0.01),(0,1)), ((128,128,-0.01),(1,1)), ((128,0,-0.01),(1,0)), ((0,0,-0.01),(0,0))]
+def client_vertex(face, uv_vertex):
+    (x, y, z), uv = uv_vertex
+    xr, yr = (0.0, 180.0 - YROT[face]) if face < 4 else (-90.0 * (1 if face == 4 else -1), 180.0)
+    R = mm(rx(xr), ry(yr))
+    p = mv(rz(180.0), [(x - 64) / 128.0, (y - 64) / 128.0, (z - 1.0) / 128.0])
+    return mv(R, [p[0], p[1], p[2] + 0.5]), uv     # offset from the cell centre
+
+for face in range(6):
+    for vert in VERTS:
+        w, uv = client_vertex(face, vert)
+        mine = [-DIR[face][i] * MAP_REACH + U[face][i] * (uv[0] - 0.5) + V[face][i] * (uv[1] - 0.5) for i in range(3)]
+        assert max(abs(w[i] - mine[i]) for i in range(3)) < 1e-6, (NAMES[face], uv, w, mine)
+print("facing table matches the independent transform-chain model for all 6 facings")
+
+# ---- shader port ---------------------------------------------------------------------------------------------------
+def on_lattice(f): return f < TOL or f > 1.0 - TOL
+def plane_side(f):
+    if abs(f - MAP_PLANE) < TOL: return 1.0
+    if abs(f - (1.0 - MAP_PLANE)) < TOL: return -1.0
+    return 0.0
+def frame_facing(pos, cam_off):
+    fr = [frac(pos[i] - cam_off[i]) for i in range(3)]
+    sx, sy, sz = (plane_side(c) for c in fr)
+    if sz != 0 and on_lattice(fr[0]) and on_lattice(fr[1]): return 1 if sz > 0 else 0
+    if sx != 0 and on_lattice(fr[1]) and on_lattice(fr[2]): return 3 if sx > 0 else 2
+    if sy != 0 and on_lattice(fr[0]) and on_lattice(fr[2]): return 4 if sy > 0 else 5
+    return -1
+def nibble_of(c):
+    if c[3] < 0.99: return -1
+    for i, r in enumerate(REF):
+        if all(abs(c[k] - r[k]) < 0.012 for k in range(3)): return i
+    return -1
+def shader_offset(pos, color, uv, cam_off, texels):
+    if min(color) < 0.999: return None
+    if uv[0] not in (0.0, 1.0) or uv[1] not in (0.0, 1.0): return None
+    f = frame_facing(pos, cam_off)
+    if f < 0: return None
+    n = []
+    s = 0
+    for k in range(9):
+        v = nibble_of(texels[k])
+        if v < 0: return None
+        n.append(v)
+        if k < 8: s ^= v
+    if n[0] != 10 or n[1] != 5 or n[2] != 12 or n[8] != s: return None
+    disp, cells, gi, gj, span = n[3], n[4], n[5], n[6], max(n[7], 1)
+    if disp > 5 or cells < 1 or gi + span > cells or gj + span > cells: return None
+    inv = 1.0 / cells
+    cur = [-DIR[f][i] * MAP_REACH + U[f][i] * (uv[0] - 0.5) + V[f][i] * (uv[1] - 0.5) for i in range(3)]
+    tgt = [-DIR[disp][i] * MAP_REACH + U[disp][i] * ((gi + 0.5 * span) * inv - 0.5) + V[disp][i] * ((gj + 0.5 * span) * inv - 0.5)
+           + (U[disp][i] * (uv[0] - 0.5) + V[disp][i] * (uv[1] - 0.5)) * inv * span for i in range(3)]
+    return [tgt[i] - cur[i] for i in range(3)]
+
+def control_texels(disp, cells, gi, gj, span=0, corrupt=False):
+    nib = [10, 5, 12, disp, cells, gi, gj, span]
+    s = 0
+    for v in nib: s ^= v
+    nib.append(s ^ (1 if corrupt else 0))
+    return [(*[f32(c) for c in REF[v]], 1.0) for v in nib]
+
+def cross(a, b): return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
+def sub(a, b): return [a[i]-b[i] for i in range(3)]
+def winding(quad): return cross(sub(quad[1], quad[0]), sub(quad[3], quad[0]))      # V0,V1,V3 of the emitted order
+
+random.seed(3)
+checked = 0
+for trial in range(300):
+    cell = [random.randint(-200, 200) for _ in range(3)]
+    cam = [random.uniform(-200, 200) for _ in range(3)]
+    cam_off = [f32(math.floor(cam[i]) - cam[i]) for i in range(3)]
+    centre = [cell[i] + 0.5 for i in range(3)]
+    for phys in range(6):
+        for disp in range(6):
+            for cells, span in ((1, 1), (2, 1), (3, 1), (4, 1), (6, 1), (4, 2), (6, 2), (6, 3), (6, 6), (4, 4), (2, 2), (3, 3), (5, 1)):
+                gi, gj = span * random.randrange(cells // span), span * random.randrange(cells // span)
+                texels = control_texels(disp, cells, gi, gj, 0 if span == 1 and random.random() < 0.5 else span)  # span 0 and 1 mean the same
+                own = list(centre)
+                quad = []
+                for vert in VERTS:
+                    w, uv = client_vertex(phys, vert)
+                    world = [own[i] + w[i] for i in range(3)]
+                    rel = [f32(world[i] - cam[i]) for i in range(3)]
+                    off = shader_offset(rel, (1.0, 1.0, 1.0, 1.0), uv, cam_off, texels)
+                    assert off is not None, ("control block not recognised", NAMES[phys], uv)
+                    quad.append([world[i] + off[i] for i in range(3)])
+                # expected: sub-square (gi,gj) of the display plane
+                axis = [i for i in range(3) if DIR[disp][i] != 0][0]
+                plane = centre[axis] - DIR[disp][axis] * MAP_REACH
+                for q in quad: assert abs(q[axis] - plane) < 2e-3, ("not on the display plane", q[axis], plane)
+                inplane = [i for i in range(3) if i != axis]
+                for i in inplane:
+                    vals = [q[i] for q in quad]
+                    assert abs((max(vals) - min(vals)) - span / cells) < 2e-3, ("wrong size", NAMES[phys], NAMES[disp], cells)
+                # corner positions: exactly the vanilla n-quad shrunk into cell (gi,gj)
+                for q, vert in zip(quad, VERTS):
+                    w, uv = client_vertex(disp, vert)
+                    inv = 1.0 / cells
+                    want = [centre[i] - DIR[disp][i] * MAP_REACH + U[disp][i] * ((gi + 0.5 * span) * inv - 0.5) + V[disp][i] * ((gj + 0.5 * span) * inv - 0.5)
+                            + (U[disp][i] * (uv[0] - 0.5) + V[disp][i] * (uv[1] - 0.5)) * inv * span for i in range(3)]
+                    assert max(abs(q[i] - want[i]) for i in range(3)) < 2e-3, ("corner", NAMES[phys], NAMES[disp])
+                # same winding as a vanilla frame facing `disp` -> visible from the display side, not culled
+                ref = winding([[centre[i] + client_vertex(disp, v)[0][i] for i in range(3)] for v in VERTS])
+                got = winding(quad)
+                dot = sum(ref[i] * got[i] for i in range(3))
+                assert dot > 0, ("winding flipped", NAMES[phys], NAMES[disp])
+                checked += 1
+print("re-placement verified: %d (physical facing x display facing x grid/span x random cell/camera) combinations" % checked)
+
+# untouched: bad magic, bad checksum, ordinary colours, wrong UV, off-lattice positions
+cam = [10.3, 64.7, -20.1]; cam_off = [math.floor(c) - c for c in cam]
+good = control_texels(0, 2, 1, 1, 1)
+bad = control_texels(0, 2, 1, 1, 1, corrupt=True)
+rel = [f32(c - cam[i]) for i, c in enumerate([4.5, 3.5, 8.0 + 0.0078906])]   # a lattice-aligned SOUTH-facing map corner... plane offset on z
+rel_ok = [f32(4.0 - cam[0]), f32(3.0 - cam[1]), f32(8.0 + MAP_PLANE - cam[2])]
+assert shader_offset(rel_ok, (1,1,1,1), (0.0, 1.0), cam_off, good) is not None
+assert shader_offset(rel_ok, (1,1,1,1), (0.0, 1.0), cam_off, bad) is None
+vanilla = [(random.random(), random.random(), random.random(), 1.0) for _ in range(9)]
+assert shader_offset(rel_ok, (1,1,1,1), (0.0, 1.0), cam_off, vanilla) is None
+assert shader_offset(rel_ok, (1,1,1,1), (0.3, 1.0), cam_off, good) is None
+assert shader_offset(rel_ok, (1,0.5,1,1), (0.0, 1.0), cam_off, good) is None
+off_lattice = [f32(4.2 - cam[0]), f32(3.0 - cam[1]), f32(8.0 + MAP_PLANE - cam[2])]
+assert shader_offset(off_lattice, (1,1,1,1), (0.0, 1.0), cam_off, good) is None
+print("maps without a valid control block (bad magic/checksum, vanilla colours, wrong UV/colour, off-lattice): untouched")
+print("OK")

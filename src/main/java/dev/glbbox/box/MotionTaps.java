@@ -38,6 +38,67 @@ public final class MotionTaps {
         /** Network round trip measured on the Netty thread from keep-alive packets (no tick quantisation); NaN = unknown. */
         public volatile double rttSec = Double.NaN;
         volatile long kaId = Long.MIN_VALUE, kaSent;
+        /** When the client's last end-of-tick packet arrived (it sends one per client tick; a stalled client sends none). 0 = never seen. */
+        public volatile long lastTickEnd;
+        // client lag probe: pings are answered by the client's main thread, so the answer time is how long a map update would wait there
+        private static final int PING_TAG = 0x474C0000; // "GL": never the id of a ping somebody else sent
+        private final long[] pingSent = new long[64];
+        private volatile int pingSeq;
+        private volatile long lastPing;
+        private volatile double lastLagMs;
+
+        /** Sends a probe when the last one is old enough (call from the render scheduler). */
+        public void pingIfDue(long now, FastMapSender fs, Object conn, long everyNanos) {
+            if (fs == null || conn == null || now - lastPing < everyNanos) return;
+            int seq = pingSeq++;
+            pingSent[seq & 63] = now;
+            lastPing = now;
+            if (!fs.sendPing(conn, PING_TAG | (seq & 0xFFFF))) pingSent[seq & 63] = 0;
+        }
+
+        void pong(int id, long now) {
+            if ((id & 0xFFFF0000) != PING_TAG) return;
+            int slot = id & 63;
+            long sent = pingSent[slot];
+            if (sent == 0) return;
+            pingSent[slot] = 0;
+            lastLagMs = (now - sent) * 1e-6;
+        }
+
+        /** How far behind the client is: the last answered probe's latency, or the age of the oldest unanswered one if that is longer. */
+        public double lagMs(long now) {
+            double lag = lastLagMs;
+            for (int i = 0; i < pingSent.length; i++) {
+                long s = pingSent[i];
+                if (s != 0) lag = Math.max(lag, (now - s) * 1e-6);
+            }
+            return lag;
+        }
+
+        public double lastLagMs() {
+            return lastLagMs;
+        }
+    }
+
+    private static final Class<?> PONG = loadClass("net.minecraft.network.protocol.common.ServerboundPongPacket");
+    private static final java.lang.reflect.Method PONG_ID = pongId();
+
+    private static java.lang.reflect.Method pongId() {
+        try {
+            return PONG == null ? null : PONG.getMethod("getId");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static final Class<?> TICK_END = loadClass("net.minecraft.network.protocol.game.ServerboundClientTickEndPacket");
+
+    private static Class<?> loadClass(String n) {
+        try {
+            return Class.forName(n);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private final Map<UUID, Tap> taps = new ConcurrentHashMap<>();
@@ -161,6 +222,13 @@ public final class MotionTaps {
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
             tap.packets++;
+            if (TICK_END != null && TICK_END.isInstance(msg)) tap.lastTickEnd = System.nanoTime();
+            if (PONG != null && PONG.isInstance(msg)) {
+                try {
+                    tap.pong((int) PONG_ID.invoke(msg), System.nanoTime());
+                } catch (Throwable ignored) {
+                }
+            }
             try {
                 if (kaIn.isInstance(msg)) {
                     long id = (long) kaInId.invokeExact(msg);

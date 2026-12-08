@@ -109,6 +109,12 @@ public final class Texture {
     public int width() { return img.w[0]; }
     public int height() { return img.h[0]; }
 
+    // read-only views for the GPU backend (it uploads the mip chain and re-implements sample())
+    public Image image() { return img; }
+    public int wrapS() { return wrapS; }
+    public int wrapT() { return wrapT; }
+    public boolean nearest() { return nearest; }
+
     private static int wrap(int i, int n, int mode) {
         switch (mode) {
             case CLAMP:

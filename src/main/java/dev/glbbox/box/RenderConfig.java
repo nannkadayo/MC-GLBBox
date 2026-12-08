@@ -10,7 +10,49 @@ import java.util.Map;
 /** Plugin-wide settings read from config.yml. */
 public final class RenderConfig {
     public int threads;
+    /** Tile renderer: "cpu" (default) or "gpu" (OpenCL). Switchable at runtime with /glbbox render. */
+    public String backend = "cpu";
     public int fps = 30;
+    /** Upscaled boxes: hide the item frames of empty tiles from each viewer (far fewer entities for the client to draw). */
+    public volatile boolean hideEmptyFrames = false;
+    /** Level of detail: a viewer far from an upscaled box gets maps that each cover span x span cells (4-36x fewer frames and updates). Needs hideEmptyFrames. */
+    public volatile boolean lodEnabled = false;
+    /** Blocks of distance (to the box surface) per step of span: span = largest divisor of N that is <= distance / lodStep. */
+    public volatile double lodStep = 1.5;
+    /**
+     * Send all the maps of one render job to a viewer as one bundle packet: the client applies them in one go, so a frame never
+     * shows some tiles of a job updated and the rest not (tearing: "a part is missing / late for a moment").
+     */
+    public volatile boolean bundleUpdates = false;
+    /**
+     * Do not start a new render job for a viewer whose client is more than this many milliseconds behind with applying what it was
+     * sent (measured with pings that the client answers from its main thread). 0 = off. The client then never builds up a backlog
+     * that it works off in a burst ("late, then suddenly very fast"); updates simply come as fast as the client can take them.
+     */
+    public volatile double clientLagLimit = 0.0;
+    /**
+     * Do not start a new render job for a viewer while more than this many KB of map data is queued for it and not yet flushed to its
+     * socket. The data of a render job is encoded (and compressed) on the connection's single network thread; if the maps come faster
+     * than that thread or the client can take them, the queue grows without limit, the keep-alive ends up behind it and the player is
+     * kicked ("keepalive timeout"). 0 = no limit.
+     */
+    public volatile int maxInflightKb = 4096;
+    /** How frames are hidden: false = Player#hideEntity (the client removes the entity), true = send an empty item (the entity stays, a tiny packet each way, no spawn). */
+    public volatile boolean hideByItem = false;
+    /** Max map updates (tiles) per second sent to one viewer, 0 = unlimited. Each update makes the client rebuild and upload a 128x128 texture. */
+    public volatile int tileBudget = 0;
+    /** A tile whose picture changed in fewer pixels than this is not sent yet (the change is kept for later). Each update costs the client a whole texture rebuild. 0 = send every change. */
+    public volatile int minChange = 0;
+    /** Slow the updates down while the client falls behind (it stops sending end-of-tick packets while it works through a backlog of map updates). */
+    public volatile boolean adaptiveRate = false;
+    /** GPU backend only: share of the time the GPU may spend on our rendering (0 = no limit). The game renders on the same GPU and has to wait while our kernels run. */
+    public volatile double gpuDuty = 0;
+    /** How many tiles around a tile with picture keep their frame (the picture can grow into them before the next tick). */
+    public volatile int hideMargin = 3;
+    /** Frames shown per tick and viewer at most (hiding is limited to half of it). */
+    public volatile int toggleBudget = 300;
+    /** Frames of a face stay shown while the viewer is within this many blocks of its plane, or is about to cross it (heading for it, within 1.5 blocks and there in ~0.35 s), so turning to it needs no entity spawns. */
+    public volatile double hidePreshow = 0.75;
     public double viewDistance = 30;
     public double coneDegrees = 105;
     public int supersampling = 2;
@@ -44,13 +86,47 @@ public final class RenderConfig {
     /** Per face (north, south, west, east, down, up): {rotate quarter turns, mirror 0/1}. */
     public int[][] orientation = new int[6][2];
 
+    /**
+     * Quality levels of a box (maps per block along an axis): 1 = standard (one map per block face, 128 px/block);
+     * 2 = "x4 upscale" (2 x 2 maps, 256 px/block); 3 = "x16 upscale" (4 x 4 maps, 512 px/block); 4 = "x36 hyper" (6 x 6 maps, 768 px/block, experimental); 5 = "x9" (3 x 3); 6 = "x25" (5 x 5). The upscale levels need
+     * the resource pack glbbox_mapctl on the client.
+     */
+    public static final int[] LEVEL_DENSITY = {1, 2, 4, 6, 3, 5};
+    public static final int MAX_LEVEL = LEVEL_DENSITY.length;
+
+    /** @return maps per block along each axis for a level (1-based), or -1 if the level does not exist */
+    public int densityOf(int level) {
+        return level >= 1 && level <= MAX_LEVEL ? LEVEL_DENSITY[level - 1] : -1;
+    }
+
+    /** @return the level (1-based) of a density, or 0 if none */
+    public int levelOf(int k) {
+        for (int i = 0; i < MAX_LEVEL; i++) if (LEVEL_DENSITY[i] == k) return i + 1;
+        return 0;
+    }
+
     public static RenderConfig from(FileConfiguration c) {
         RenderConfig r = new RenderConfig();
         int cores = Runtime.getRuntime().availableProcessors();
         ConfigurationSection rs = c.getConfigurationSection("render");
         if (rs != null) {
             r.threads = rs.getInt("threads", 0);
+            r.backend = "gpu".equalsIgnoreCase(rs.getString("backend", "cpu")) ? "gpu" : "cpu";
             r.fps = clampI(rs.getInt("fps", 30), 1, 60);
+            r.hideEmptyFrames = rs.getBoolean("hide-empty-frames", false);
+            r.lodEnabled = rs.getBoolean("lod", false);
+            r.lodStep = Math.max(0.3, rs.getDouble("lod-step", 1.5));
+            r.bundleUpdates = rs.getBoolean("bundle-updates", false);
+            r.clientLagLimit = Math.max(0.0, rs.getDouble("client-lag-limit", 0.0));
+            r.maxInflightKb = Math.max(0, rs.getInt("max-inflight-kb", 4096));
+            r.hideByItem = "item".equalsIgnoreCase(rs.getString("hide-mode", "entity"));
+            r.tileBudget = Math.max(0, rs.getInt("client-tile-budget", 0));
+            r.minChange = Math.max(0, rs.getInt("min-changed-pixels", 0));
+            r.adaptiveRate = rs.getBoolean("adaptive-rate", false);
+            r.gpuDuty = Math.max(0, Math.min(1, rs.getDouble("gpu-duty", 0)));
+            r.hideMargin = clampI(rs.getInt("hide-empty-margin", 3), 0, 8);
+            r.toggleBudget = clampI(rs.getInt("frame-toggles-per-tick", 300), 20, 4000);
+            r.hidePreshow = Math.min(32, rs.getDouble("hide-preshow-distance", 0.75)); // negative = off
             r.viewDistance = Math.max(4, rs.getDouble("view-distance", 30));
             r.coneDegrees = Math.max(30, Math.min(180, rs.getDouble("view-cone-degrees", 105)));
             r.supersampling = clampI(rs.getInt("supersampling", 2), 1, 4);

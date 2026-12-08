@@ -21,7 +21,7 @@ public final class BoxListener implements Listener {
     }
 
     private static boolean ours(Entity e) {
-        return e instanceof ItemFrame && e.getPersistentDataContainer().has(BoxBuilder.keyBox, PersistentDataType.STRING);
+        return (e instanceof ItemFrame || e instanceof org.bukkit.entity.ItemDisplay) && e.getPersistentDataContainer().has(BoxBuilder.keyBox, PersistentDataType.STRING);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)

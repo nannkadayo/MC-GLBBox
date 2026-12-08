@@ -36,6 +36,63 @@ public final class GlbBoxPlugin extends JavaPlugin {
     private BukkitTask ticker;
     private BukkitTask saver;
     private java.util.concurrent.ScheduledExecutorService sched;
+    private volatile dev.glbbox.gpu.GpuRenderer gpu;
+    private volatile String gpuNote = "";
+
+    /** The active GPU renderer, or null while the CPU renderer is in use. */
+    public dev.glbbox.gpu.GpuRenderer gpu() { return gpu; }
+
+    /** Last reason the GPU was not used ("" if none). */
+    public String gpuNote() { return gpuNote; }
+
+    /**
+     * Switches the tile renderer. @return null on success, otherwise why the GPU could not be used (CPU stays active).
+     */
+    public synchronized String setBackend(boolean useGpu) {
+        if (!useGpu) {
+            dev.glbbox.gpu.GpuRenderer g = gpu;
+            gpu = null;
+            if (g != null) g.close();
+            cfg.backend = "cpu";
+            gpuNote = "";
+            if (boxes != null) for (var b : boxes.all()) b.markDirty();
+            return null;
+        }
+        if (gpu != null) return null;
+        try {
+            gpu = dev.glbbox.gpu.GpuRenderer.create();
+            cfg.backend = "gpu";
+            gpuNote = "";
+            getLogger().info("GPU renderer enabled: " + gpu.deviceName() + " (" + gpu.deviceMemory() / (1024 * 1024) + " MB)");
+            if (boxes != null) for (var b : boxes.all()) b.markDirty();
+            return null;
+        } catch (Throwable t) {
+            gpu = null;
+            cfg.backend = "cpu";
+            gpuNote = String.valueOf(t.getMessage() != null ? t.getMessage() : t);
+            getLogger().warning("GPU renderer unavailable, staying on the CPU: " + gpuNote);
+            return gpuNote;
+        }
+    }
+
+    /** Remembers the renderer chosen with /glbbox render in config.yml, so it is used again after a restart. */
+    public void saveBackendChoice(String backend) {
+        getConfig().set("render.backend", backend);
+        saveConfig();
+    }
+
+    /** Called when the GPU path throws at render time: log once and fall back to the CPU for everything. */
+    public void gpuFailed(Throwable t) {
+        synchronized (this) {
+            if (gpu == null) return;
+            getLogger().warning("GPU rendering failed, switching back to the CPU: " + t);
+            dev.glbbox.gpu.GpuRenderer g = gpu;
+            gpu = null;
+            cfg.backend = "cpu";
+            gpuNote = "render error: " + t;
+            try { g.close(); } catch (Throwable ignored) { }
+        }
+    }
 
     @Override
     public void onEnable() {
@@ -50,9 +107,18 @@ public final class GlbBoxPlugin extends JavaPlugin {
 
         fastSender = FastMapSender.create();
         if (fastSender != null && !fastSender.selfTest()) fastSender = null;
+        if (fastSender != null) getLogger().info(fastSender.enableFrameItems()
+                ? "Per-viewer frame items available (opt hidemode item)." : "Per-viewer frame items unavailable on this server (opt hidemode item disabled).");
+        if (fastSender != null) getLogger().info(fastSender.bundleAvailable()
+                ? "Bundled map updates available (opt bundle on)." : "Bundled map updates unavailable on this server (opt bundle disabled).");
         getLogger().info(fastSender != null
                 ? "Direct map packets enabled (changed-rectangle updates, async sending)."
                 : "Direct map packets unavailable on this server; using Player#sendMap fallback.");
+
+        if ("gpu".equals(cfg.backend)) {
+            cfg.backend = "cpu";
+            setBackend(true); // falls back to the CPU (with a log line) if OpenCL is not usable
+        }
 
         taps = dev.glbbox.box.MotionTaps.create(getLogger());
         if (taps != null) {
@@ -106,12 +172,16 @@ public final class GlbBoxPlugin extends JavaPlugin {
         if (boxes != null) boxes.shutdown();
         if (workers != null) workers.shutdownNow();
         if (coordinators != null) coordinators.shutdownNow();
+        dev.glbbox.gpu.GpuRenderer g = gpu;
+        gpu = null;
+        if (g != null) g.close();
     }
 
     /** (Re)reads config.yml and rebuilds the thread pools if the thread count changed. */
     public void loadSettings() {
         reloadConfig();
         cfg = RenderConfig.from(getConfig());
+        if (gpu != null) cfg.backend = "gpu"; // a backend switched with /glbbox render survives /glbbox reload
         FaceGeometry.setPlaneOffset(cfg.planeOffset);
         for (int i = 0; i < 6; i++) FaceGeometry.setOrientation(i, cfg.orientation[i][0], cfg.orientation[i][1] == 1);
         if (boxes != null) for (var b : boxes.all()) b.refreshGeometry();

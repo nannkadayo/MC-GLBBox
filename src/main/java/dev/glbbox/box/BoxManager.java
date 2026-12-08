@@ -111,34 +111,51 @@ public final class BoxManager {
     }
 
     /** Sizes only need to be positive; the one hard bound is that the map count must fit an int array. */
-    private static void checkSize(int sx, int sy, int sz) {
+    private static void checkSize(int sx, int sy, int sz, int density) {
         if (sx < 1) throw new IllegalArgumentException("大きさ(幅)は 1 以上にしてください");
         if (sy < 1) throw new IllegalArgumentException("大きさ(高さ)は 1 以上にしてください");
         if (sz < 1) throw new IllegalArgumentException("大きさ(奥行)は 1 以上にしてください");
-        FaceGeometry.mapCount(sx, sy, sz);
+        FaceGeometry.mapCount(sx, sy, sz, density);
     }
 
-    private void checkPlacement(World w, BoxRuntime self, int ix, int iy, int iz, int sx, int sy, int sz) {
+    /** Resolves a quality level (1 = standard, 2 = x4 upscale) to maps per block along each axis. */
+    public int densityForLevel(int level) {
+        int k = plugin.cfg().densityOf(level);
+        if (k < 1) {
+            throw new IllegalArgumentException("画質レベルは 1(標準)か 2(x4アップスケール)で指定してください");
+        }
+        return k;
+    }
+
+    /** Blocks beyond the cube that the frames of a box of this quality level reach. */
+    private static int reachOf(int density) {
+        return density > 1 ? dev.glbbox.render.ControlBlock.layers(density) : 1;
+    }
+
+    private void checkPlacement(World w, BoxRuntime self, int ix, int iy, int iz, int sx, int sy, int sz, int density) {
+        int reach = reachOf(density);
         // long arithmetic: sizes are unbounded, so int sums could overflow and slip past these checks
-        if (iy < w.getMinHeight() + 1 || (long) iy + sy + 1 > w.getMaxHeight()) throw new IllegalArgumentException("高さが範囲外です (この高さのワールドには収まりません)");
+        if (iy < w.getMinHeight() + reach || (long) iy + sy + reach > w.getMaxHeight()) throw new IllegalArgumentException("高さが範囲外です (この高さのワールドには収まりません)");
         for (BoxRuntime o : boxes.values()) {
             if (o == self) continue;
             BoxData od = o.data;
-            // frames stick out one block on every side, so keep one block of clearance
+            // frames stick out `reach` blocks on every side (more for upscaled boxes): keep the two boxes' frames apart
+            long gap = reach + BoxBuilder.reach(od) - 1L;
             if (od.worldId != null && od.worldId.equals(w.getUID())
-                    && ix - 1L <= (long) od.ix + od.sx && od.ix - 1L <= (long) ix + sx
-                    && iy - 1L <= (long) od.iy + od.sy && od.iy - 1L <= (long) iy + sy
-                    && iz - 1L <= (long) od.iz + od.sz && od.iz - 1L <= (long) iz + sz) {
-                throw new IllegalArgumentException("箱 '" + od.name + "' と重なります（箱同士は2ブロック以上離してください）");
+                    && ix - gap <= (long) od.ix + od.sx && od.ix - gap <= (long) ix + sx
+                    && iy - gap <= (long) od.iy + od.sy && od.iy - gap <= (long) iy + sy
+                    && iz - gap <= (long) od.iz + od.sz && od.iz - gap <= (long) iz + sz) {
+                throw new IllegalArgumentException("箱 '" + od.name + "' と重なります（額縁が届く範囲が重ならないよう、箱同士は " + (gap + 1) + " ブロック以上離してください）");
             }
         }
     }
 
     /** Creates the cube, the maps and the frames. Main thread only. */
-    public BoxRuntime create(String name, World w, int ix, int iy, int iz, int sx, int sy, int sz, String materialName) {
+    public BoxRuntime create(String name, World w, int ix, int iy, int iz, int sx, int sy, int sz, String materialName, int level) {
         if (!validName(name)) throw new IllegalArgumentException("名前は英数字・_・- の1〜32文字にしてください");
         if (get(name) != null) throw new IllegalArgumentException("同名の箱が既に存在します: " + name);
-        checkSize(sx, sy, sz);
+        int density = densityForLevel(level);
+        checkSize(sx, sy, sz, density);
         Material mat = Material.AIR;
         String matName = "AIR";
         if (materialName != null && !materialName.equalsIgnoreCase("air") && !materialName.equalsIgnoreCase("none")) {
@@ -146,7 +163,7 @@ public final class BoxManager {
             if (mat == null || !mat.isBlock() || mat.isAir()) throw new IllegalArgumentException("ブロック名が不正です: " + materialName);
             matName = mat.name();
         }
-        checkPlacement(w, null, ix, iy, iz, sx, sy, sz);
+        checkPlacement(w, null, ix, iy, iz, sx, sy, sz, density);
         BoxData d = new BoxData();
         d.name = name;
         d.worldId = w.getUID();
@@ -157,6 +174,7 @@ public final class BoxManager {
         d.sx = sx;
         d.sy = sy;
         d.sz = sz;
+        d.density = density;
         d.mapIds = BoxData.newIds(d.mapCount());
         d.fitSize = -1; // auto: fill the box
         d.align = "ground";
@@ -164,7 +182,8 @@ public final class BoxManager {
         BoxRuntime rt = new BoxRuntime(plugin, d);
         rt.prepare();
         BoxBuilder.placeCube(w, d, mat);
-        int n = BoxBuilder.spawnFrames(w, d, rt.store);
+        int n = BoxBuilder.spawnFrames(w, d, rt.store, plugin.cfg());
+        rt.frameEntitiesChanged();
         if (n != d.mapCount()) plugin.getLogger().warning("Box '" + name + "': spawned only " + n + "/" + d.mapCount() + " frames");
         boxes.put(name, rt);
         rebuildSnap();
@@ -177,12 +196,22 @@ public final class BoxManager {
      * level and stays centred on its horizontal centre. @return number of frames spawned.
      */
     public int resize(BoxRuntime rt, int nsx, int nsy, int nsz) {
+        return reshape(rt, nsx, nsy, nsz, rt.data.density);
+    }
+
+    /** Changes the density level in place (same box size): holders are rebuilt, the model is refitted. */
+    public int setDensity(BoxRuntime rt, int level) {
+        BoxData d = rt.data;
+        return reshape(rt, d.sx, d.sy, d.sz, densityForLevel(level));
+    }
+
+    private int reshape(BoxRuntime rt, int nsx, int nsy, int nsz, int nk) {
         BoxData d = rt.data;
         World w = rt.world();
         if (w == null) throw new IllegalArgumentException("ワールドが読み込まれていません");
-        checkSize(nsx, nsy, nsz);
+        checkSize(nsx, nsy, nsz, nk);
         int nix = d.ix + Math.floorDiv(d.sx - nsx, 2), niz = d.iz + Math.floorDiv(d.sz - nsz, 2);
-        checkPlacement(w, rt, nix, d.iy, niz, nsx, nsy, nsz);
+        checkPlacement(w, rt, nix, d.iy, niz, nsx, nsy, nsz, nk);
         rt.clearViewers();
         BoxBuilder.removeFrames(w, d);
         Material m = Material.matchMaterial(d.material);
@@ -193,12 +222,14 @@ public final class BoxManager {
         }
         int[] old = d.mapIds;
         d.sx = nsx; d.sy = nsy; d.sz = nsz;
+        d.density = nk;
         d.ix = nix; d.iz = niz;
         d.mapIds = BoxData.newIds(d.mapCount());
         System.arraycopy(old, 0, d.mapIds, 0, Math.min(old.length, d.mapIds.length));
         rt.sizeChanged();
         if (solid) BoxBuilder.placeCube(w, d, m);
-        int n = BoxBuilder.spawnFrames(w, d, rt.store);
+        int n = BoxBuilder.spawnFrames(w, d, rt.store, plugin.cfg());
+        rt.frameEntitiesChanged();
         save();
         return n;
     }
@@ -224,7 +255,8 @@ public final class BoxManager {
         BoxBuilder.removeFrames(w, rt.data);
         Material m = Material.matchMaterial(rt.data.material);
         if (m != null && !m.isAir()) BoxBuilder.placeCube(w, rt.data, m);
-        int n = BoxBuilder.spawnFrames(w, rt.data, rt.store);
+        int n = BoxBuilder.spawnFrames(w, rt.data, rt.store, plugin.cfg());
+        rt.frameEntitiesChanged();
         rt.clearViewers();
         return n;
     }

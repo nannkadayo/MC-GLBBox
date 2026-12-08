@@ -35,11 +35,24 @@ public final class FaceView {
         for (int i = 0; i < lists.length; i++) lists[i] = new int[0];
     }
 
+    /**
+     * The viewer's real eye, used only to decide which tiles are in view. {@link #ex} etc. is the eye the picture is
+     * rendered for: the same point unless a debug virtual eye is in use (see {@link EyeClamp}).
+     */
+    public double realEx, realEy, realEz;
+
+    public void setRealEye(double x, double y, double z) {
+        realEx = x;
+        realEy = y;
+        realEz = z;
+    }
+
     /** @return true if the eye is outside the face plane (face can show content). */
     public boolean setup(double ex, double ey, double ez) {
         this.ex = ex;
         this.ey = ey;
         this.ez = ez;
+        setRealEye(ex, ey, ez);
         double[] e = {ex, ey, ez};
         double d = g.nSign * (g.origin[g.nAxis] - e[g.nAxis]);
         dE = (float) d;
@@ -63,6 +76,7 @@ public final class FaceView {
         final float en = eye[nA], er = eye[rA], ec = eye[cA];
         final float[] p = s.pos;
         final float dE = this.dE, a = this.a, b = this.b;
+        final float ppb = g.pixelsPerBlock(); // map pixels per block (128 * density)
         for (int i = 0; i < n; i++) {
             float z = nS * (p[i * 3 + nA] - en);
             if (z < 1e-5f) {
@@ -71,8 +85,8 @@ public final class FaceView {
                 continue;
             }
             float t = dE / z;
-            sx[i] = (a + rS * (p[i * 3 + rA] - er) * t) * MAP;
-            sy[i] = (b + cS * (p[i * 3 + cA] - ec) * t) * MAP;
+            sx[i] = (a + rS * (p[i * 3 + rA] - er) * t) * ppb;
+            sy[i] = (b + cS * (p[i * 3 + cA] - ec) * t) * ppb;
             iw[i] = 1f / z;
         }
     }
@@ -141,11 +155,11 @@ public final class FaceView {
      */
     public boolean[] visibleTiles(float lookX, float lookY, float lookZ, double coneRad) {
         boolean[] mask = null;
-        double r = 0.75;
+        double r = 0.75 / g.k; // bounding radius of one tile (half diagonal of a 1/k block square, with margin)
         for (int tr = 0; tr < rows; tr++) {
             for (int tcx = 0; tcx < cols; tcx++) {
                 double[] c = g.tileCenter(tcx, tr);
-                double vx = c[0] - ex, vy = c[1] - ey, vz = c[2] - ez;
+                double vx = c[0] - realEx, vy = c[1] - realEy, vz = c[2] - realEz; // visibility: the real eye
                 double dist = Math.sqrt(vx * vx + vy * vy + vz * vz);
                 boolean vis;
                 if (dist <= r) vis = true;

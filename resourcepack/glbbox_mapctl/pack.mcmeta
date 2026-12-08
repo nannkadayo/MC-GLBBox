@@ -1,0 +1,7 @@
+{
+	"pack": {
+		"description": "GLBBox mapctl: lays out the maps of upscaled GLBBox boxes (x4 / x9 / x16 / x25 / x36). Vanilla maps are not affected.",
+		"min_format": [97, 0],
+		"max_format": [97, 114514]
+	}
+}

@@ -17,6 +17,8 @@ public final class FaceGeometry {
 
     public final int index;
     public final String name;
+    /** Density: maps per block along each axis (1 = a map covers one block, 4 = a quarter of a block, ...). */
+    public final int k;
     /** Outward direction == direction the item frames face. */
     public final int dx, dy, dz;
     public final int[] size;
@@ -31,9 +33,10 @@ public final class FaceGeometry {
     /** Top-left corner of the face on the map plane, box-local. */
     public final double[] origin = new double[3];
 
-    private FaceGeometry(int index, String name, int[] size, int dx, int dy, int dz, int[] r, int[] dn) {
+    private FaceGeometry(int index, String name, int[] size, int k, int dx, int dy, int dz, int[] r, int[] dn) {
         this.index = index;
         this.name = name;
+        this.k = k;
         this.size = size.clone();
         this.dx = dx; this.dy = dy; this.dz = dz;
         baseR = r.clone();
@@ -67,27 +70,37 @@ public final class FaceGeometry {
         }
         rAxis = axisOf(r); rSign = signOf(r);
         cAxis = axisOf(dn); cSign = signOf(dn);
-        cols = size[rAxis];
-        rows = size[cAxis];
+        cols = size[rAxis] * k;
+        rows = size[cAxis] * k;
         double[] pc = {size[0] / 2.0 + dx * (size[0] / 2.0 + PLANE_OFFSET),
                 size[1] / 2.0 + dy * (size[1] / 2.0 + PLANE_OFFSET),
                 size[2] / 2.0 + dz * (size[2] / 2.0 + PLANE_OFFSET)};
         double[] o = pc.clone();
-        o[rAxis] -= rSign * cols / 2.0;
-        o[cAxis] -= cSign * rows / 2.0;
+        o[rAxis] -= rSign * size[rAxis] / 2.0;
+        o[cAxis] -= cSign * size[cAxis] / 2.0;
         System.arraycopy(o, 0, origin, 0, 3);
     }
 
     public int tiles() { return cols * rows; }
     public int pxW() { return cols * MAP; }
     public int pxH() { return rows * MAP; }
+    /** Map pixels per block along an axis of the face. */
+    public int pixelsPerBlock() { return MAP * k; }
 
     /** Box-local centre of tile (tc, tr) on the map plane. */
     public double[] tileCenter(int tc, int tr) {
         double[] p = origin.clone();
-        p[rAxis] += rSign * (tc + 0.5);
-        p[cAxis] += cSign * (tr + 0.5);
+        p[rAxis] += rSign * (tc + 0.5) / k;
+        p[cAxis] += cSign * (tr + 0.5) / k;
         return p;
+    }
+
+    /** Unit vectors (box-local) of the face as seen from outside: {right, up, outward normal}; right x up = normal. */
+    public int[][] basis() {
+        int[] right = new int[3], up = new int[3], n = {dx, dy, dz};
+        right[rAxis] = rSign;
+        up[cAxis] = -cSign;
+        return new int[][]{right, up, n};
     }
 
     /** Block (relative to the volume's min corner) holding the item frame for tile (tc, tr). */
@@ -104,14 +117,20 @@ public final class FaceGeometry {
 
     /** The six faces of a box of the given size, using the current orientation/plane-offset settings. */
     public static FaceGeometry[] create(int sx, int sy, int sz) {
+        return create(sx, sy, sz, 1);
+    }
+
+    /** @param k density: maps per block along each axis (>= 1) */
+    public static FaceGeometry[] create(int sx, int sy, int sz, int k) {
+        if (k < 1) throw new IllegalArgumentException("density must be >= 1");
         int[] s = {sx, sy, sz};
         return new FaceGeometry[]{
-                new FaceGeometry(0, "north", s, 0, 0, -1, new int[]{-1, 0, 0}, new int[]{0, -1, 0}),
-                new FaceGeometry(1, "south", s, 0, 0, 1, new int[]{1, 0, 0}, new int[]{0, -1, 0}),
-                new FaceGeometry(2, "west", s, -1, 0, 0, new int[]{0, 0, 1}, new int[]{0, -1, 0}),
-                new FaceGeometry(3, "east", s, 1, 0, 0, new int[]{0, 0, -1}, new int[]{0, -1, 0}),
-                new FaceGeometry(4, "down", s, 0, -1, 0, new int[]{1, 0, 0}, new int[]{0, 0, -1}),
-                new FaceGeometry(5, "up", s, 0, 1, 0, new int[]{1, 0, 0}, new int[]{0, 0, 1}),
+                new FaceGeometry(0, "north", s, k, 0, 0, -1, new int[]{-1, 0, 0}, new int[]{0, -1, 0}),
+                new FaceGeometry(1, "south", s, k, 0, 0, 1, new int[]{1, 0, 0}, new int[]{0, -1, 0}),
+                new FaceGeometry(2, "west", s, k, -1, 0, 0, new int[]{0, 0, 1}, new int[]{0, -1, 0}),
+                new FaceGeometry(3, "east", s, k, 1, 0, 0, new int[]{0, 0, -1}, new int[]{0, -1, 0}),
+                new FaceGeometry(4, "down", s, k, 0, -1, 0, new int[]{1, 0, 0}, new int[]{0, 0, -1}),
+                new FaceGeometry(5, "up", s, k, 0, 1, 0, new int[]{1, 0, 0}, new int[]{0, 0, 1}),
         };
     }
 
@@ -127,7 +146,11 @@ public final class FaceGeometry {
 
     /** Total number of maps (= item frames) of a box; throws if it does not fit an int array. */
     public static int mapCount(int sx, int sy, int sz) {
-        long n = 2L * ((long) sx * sy + (long) sy * sz + (long) sx * sz);
+        return mapCount(sx, sy, sz, 1);
+    }
+
+    public static int mapCount(int sx, int sy, int sz, int k) {
+        long n = 2L * k * k * ((long) sx * sy + (long) sy * sz + (long) sx * sz);
         if (n > Integer.MAX_VALUE - 8) throw new IllegalArgumentException("箱が大きすぎます (地図の枚数が " + n + " 枚になります)");
         return (int) n;
     }

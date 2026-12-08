@@ -1,0 +1,113 @@
+package dev.glbbox.render;
+
+/**
+ * The "control block" of the upscale modes (x4, x16): the first 9 pixels of a map are palette colours that tell the
+ * resource pack's vertex shader (glbbox_mapctl, text.vsh) where to draw this map. Keep the numbers in sync with the shader.
+ *
+ * <p>Layout, one nibble per pixel (nibble -> palette colour via {@link #PALETTE}):
+ * <pre>0xA 0x5 0xC | display facing | grid size N | cell i | cell j | depth | xor of the first eight</pre>
+ * "display facing" is the face the picture belongs on (shader codes: 0 N, 1 S, 2 W, 3 E, 4 UP, 5 DOWN); the shader
+ * draws the map at 1/N size in cell (i, j) of an N x N grid on that face's block-face, whichever way the item frame
+ * itself hangs. All frames of a face cell hang in that one cell (fixed frames may overlap, so a facing is reused when
+ * N * N > 6). The 8th nibble is the "span": 0 or 1 = the map covers one cell; s > 1 = it stands in for s x s cells (level of detail).
+ */
+public final class ControlBlock {
+    private ControlBlock() {}
+
+    public static final int TEXELS = 9;
+    /** Palette index (a full-brightness base colour) for each nibble value 0..15. */
+    public static final int[] PALETTE = {118, 34, 18, 30, 50, 74, 66, 62, 134, 126, 82, 86, 90, 42, 142, 102};
+    /** Frames per block cell: one per facing. */
+    public static final int SLOTS = 6;
+
+    // Direction of a map's right / down axis for a map shown on each display facing (shader codes), as ItemFrameRenderer draws it
+    private static final int[][] EU = {{-1, 0, 0}, {1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {1, 0, 0}};
+    private static final int[][] EV = {{0, -1, 0}, {0, -1, 0}, {0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+
+    /** Is k a supported grid size (maps per block along an axis)? */
+    public static boolean supported(int k) {
+        return k >= 1 && k <= 6;
+    }
+
+    /**
+     * Layers of block cells (counted outwards from the face) that k x k maps per block need. One: "fixed" item frames
+     * may overlap, so several frames with the same facing share the cell next to the face. (A frame whose real position
+     * lies in front of or behind the picture is dropped by the client's culling when that position is out of view,
+     * which tiles from outer layers suffered from; keeping every frame in the face cell avoids it.)
+     */
+    public static int layers(int k) {
+        return 1;
+    }
+
+    /** Shader facing code of a {@link FaceGeometry} face (north, south, west, east, down, up). */
+    public static int displayCode(int faceIndex) {
+        return faceIndex == 4 ? 5 : faceIndex == 5 ? 4 : faceIndex;
+    }
+
+    /** Which layer (0 = the cell next to the face) the sub-map with index gj*k+gi hangs in: always the face cell. */
+    public static int layerOf(int sub) {
+        return 0;
+    }
+
+    /** Which facing (shader facing code 0..5) the frame of the sub-map hangs on; sub-maps beyond six reuse the facings. */
+    public static int slotOf(int sub) {
+        return sub % SLOTS;
+    }
+
+    public static int[] nibbles(int display, int cells, int gi, int gj, int span) {
+        int[] n = {10, 5, 12, display, cells, gi, gj, span, 0};
+        for (int k = 0; k < TEXELS - 1; k++) n[TEXELS - 1] ^= n[k];
+        return n;
+    }
+
+    /** The control pixels (palette indices) to put at the top-left of the map. */
+    public static byte[] pixels(int display, int cells, int gi, int gj, int span) {
+        int[] n = nibbles(display, cells, gi, gj, span);
+        byte[] b = new byte[TEXELS];
+        for (int k = 0; k < TEXELS; k++) b[k] = (byte) PALETTE[n[k]];
+        return b;
+    }
+
+    /**
+     * Headers for the "level of detail" mode: a viewer far from the box gets maps that each cover span x span of the fine
+     * cells. {@code coarse} is the geometry of the coarser grid (k / span maps per block); the result, indexed like its
+     * maps, is {display facing code, n, first fine cell i, first fine cell j, span} for the map that stands in for the group.
+     */
+    public static int[][] lodHeaders(FaceGeometry[] coarse, int[] coarseBase, int span, int n) {
+        int[][] c = forGeometry(coarse, coarseBase);
+        int[][] out = new int[c.length][];
+        for (int i = 0; i < c.length; i++) out[i] = new int[]{c[i][0], n, c[i][2] * span, c[i][3] * span, span};
+        return out;
+    }
+
+    /**
+     * For every map of an upscaled box: {display facing code, grid size, cell i, cell j, depth, slot}, indexed like the
+     * box's maps. The cell a tile belongs to is the block cell outside the face that its centre lies over; (i, j) is the
+     * tile's position inside that cell along the map's right / down axes.
+     */
+    public static int[][] forGeometry(FaceGeometry[] geo, int[] faceBase) {
+        int total = faceBase[geo.length];
+        int[][] out = new int[total][];
+        for (FaceGeometry g : geo) {
+            int k = g.k;
+            int disp = displayCode(g.index);
+            for (int tr = 0; tr < g.rows; tr++) {
+                for (int tc = 0; tc < g.cols; tc++) {
+                    double[] p = g.tileCenter(tc, tr);
+                    double[] off = new double[3];
+                    for (int i = 0; i < 3; i++) {
+                        if (i == g.nAxis) continue;
+                        off[i] = p[i] - (Math.floor(p[i]) + 0.5); // offset from the centre of its block cell
+                    }
+                    double u = 0, v = 0;
+                    for (int i = 0; i < 3; i++) { u += off[i] * EU[disp][i]; v += off[i] * EV[disp][i]; }
+                    int gi = Math.max(0, Math.min(k - 1, (int) Math.floor((u + 0.5) * k)));
+                    int gj = Math.max(0, Math.min(k - 1, (int) Math.floor((v + 0.5) * k)));
+                    int sub = gj * k + gi;
+                    out[faceBase[g.index] + tr * g.cols + tc] = new int[]{disp, k, gi, gj, layerOf(sub), slotOf(sub)};
+                }
+            }
+        }
+        return out;
+    }
+}

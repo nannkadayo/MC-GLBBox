@@ -194,6 +194,138 @@ class GeometryAndPaletteTest {
     }
 
     @Test
+    void higherDensityMakesSmallerMapsOnTheSameFaces() {
+        int sx = 3, sy = 2, sz = 4;
+        for (int k : new int[]{1, 4, 8}) {
+            FaceGeometry[] geo = FaceGeometry.create(sx, sy, sz, k);
+            FaceGeometry[] base = FaceGeometry.create(sx, sy, sz, 1);
+            int total = 0;
+            for (int f = 0; f < FaceGeometry.FACES; f++) {
+                FaceGeometry g = geo[f], b = base[f];
+                assertEquals(b.cols * k, g.cols, "cols, k=" + k);
+                assertEquals(b.rows * k, g.rows, "rows, k=" + k);
+                assertEquals(128 * k, g.pixelsPerBlock());
+                total += g.tiles();
+                // same face rectangle: the outer edges of the tile grid do not move with the density
+                double[] first = g.tileCenter(0, 0), last = g.tileCenter(g.cols - 1, g.rows - 1);
+                double[] bFirst = b.tileCenter(0, 0), bLast = b.tileCenter(b.cols - 1, b.rows - 1);
+                for (int i = 0; i < 3; i++) {
+                    double half = 0.5 / k - 0.5; // first tile centre sits half a (smaller) tile inside the corner
+                    int sign = g.rAxis == i ? g.rSign : g.cAxis == i ? g.cSign : 0;
+                    assertEquals(bFirst[i] + sign * (0.5 / k - 0.5), first[i], 1e-9, "first tile, face " + f + " axis " + i);
+                    assertEquals(bLast[i] - sign * (0.5 / k - 0.5), last[i], 1e-9, "last tile, face " + f + " axis " + i);
+                }
+                // right x up = outward normal, as the item-display rotation assumes
+                int[][] bs = g.basis();
+                int[] r = bs[0], u = bs[1], n = bs[2];
+                assertEquals(n[0], r[1] * u[2] - r[2] * u[1]);
+                assertEquals(n[1], r[2] * u[0] - r[0] * u[2]);
+                assertEquals(n[2], r[0] * u[1] - r[1] * u[0]);
+            }
+            assertEquals(FaceGeometry.mapCount(sx, sy, sz, k), total);
+            assertEquals(k * k * FaceGeometry.mapCount(sx, sy, sz, 1), total);
+        }
+    }
+
+    @Test
+    void projectionScalesPixelCoordinatesWithDensity() throws Exception {
+        GlbModel m = GlbLoader.parse(SampleGlb.cubeAndMoon(), null, 512);
+        GlbPose pose = new GlbPose(m);
+        double[] placement = Placement.compute(pose.bounds(m.anims[0], 8), 1.0, -1, true, 0, 0, 0, 0, 0, 0, 3, 3, 3);
+        Soup soup = new Soup(m, 3, 3, 3);
+        pose.evaluate(m.anims[0], 0.0, placement, soup.pos, soup.nrm);
+        soup.build();
+        FaceView one = new FaceView(FaceGeometry.create(3, 3, 3, 1)[0]);
+        FaceView four = new FaceView(FaceGeometry.create(3, 3, 3, 4)[0]);
+        assertTrue(one.setup(1.2, 1.6, -4.0) && four.setup(1.2, 1.6, -4.0));
+        one.project(soup);
+        four.project(soup);
+        int checked = 0;
+        for (int i = 0; i < soup.vcount; i++) {
+            if (one.iw[i] <= 0f) continue;
+            assertEquals(one.sx[i] * 4f, four.sx[i], Math.abs(one.sx[i]) * 1e-4f + 1e-3f);
+            assertEquals(one.sy[i] * 4f, four.sy[i], Math.abs(one.sy[i]) * 1e-4f + 1e-3f);
+            checked++;
+        }
+        assertTrue(checked > 0);
+        // the finer grid bins the same triangles into 4x4 tiles per original tile
+        one.bin(soup, null);
+        four.bin(soup, null);
+        assertEquals(12 * 12, four.tiles);
+        int a = 0, b = 0;
+        for (int k = 0; k < one.tiles; k++) a += one.counts[k];
+        for (int k = 0; k < four.tiles; k++) b += four.counts[k];
+        assertTrue(b >= a, "more (smaller) tiles never see fewer triangle references");
+    }
+
+    @Test
+    void virtualEyeIsSharedByAllFacesAndKeptOffTheBox() {
+        double m = 1.5;
+        double lim = m + FaceGeometry.PLANE_OFFSET; // distances are measured from the map plane, just outside the box
+        // 0.3 in front of the north face (z = 0 side), lateral position untouched
+        double[] e = dev.glbbox.render.EyeClamp.pushOut(new double[]{1.2, 1.7, -0.3}, 3, 3, 3, m);
+        assertEquals(1.2, e[0], 1e-12);
+        assertEquals(1.7, e[1], 1e-12);
+        assertEquals(-lim, e[2], 1e-12);
+        // near an edge: two faces are in view; the SAME point, exactly lim from the box, pushed straight away from it
+        double[] c = dev.glbbox.render.EyeClamp.pushOut(new double[]{-0.4, 1.0, -0.3}, 3, 3, 3, m);
+        assertEquals(lim, Math.sqrt(c[0] * c[0] + c[2] * c[2]), 1e-9, "distance from the box edge (0, y, 0)");
+        assertEquals(1.0, c[1], 1e-12);
+        assertEquals(-0.4 / -0.3, c[0] / c[2], 1e-9, "pushed along the line from the edge through the eye");
+        // beyond the south/east sides too
+        double[] f = dev.glbbox.render.EyeClamp.pushOut(new double[]{3.2, 3.9, 2.0}, 3, 3, 3, m);
+        assertEquals(2.0, f[2], 1e-12, "inside the z range: not pushed along z");
+        assertEquals(lim, Math.sqrt((f[0] - 3) * (f[0] - 3) + (f[1] - 3) * (f[1] - 3)), 1e-9);
+        // far away, inside the box, and the off switch: unchanged
+        assertEquals(-9.0, dev.glbbox.render.EyeClamp.pushOut(new double[]{1, 1, -9}, 3, 3, 3, m)[2], 1e-12);
+        assertEquals(1.5, dev.glbbox.render.EyeClamp.pushOut(new double[]{1.5, 1.5, 1.5}, 3, 3, 3, m)[2], 1e-12);
+        assertEquals(-0.3, dev.glbbox.render.EyeClamp.pushOut(new double[]{1, 1, -0.3}, 3, 3, 3, 0)[2], 1e-12);
+
+        // no visible face is drawn for an eye pressed against its plane
+        FaceGeometry[] geo = FaceGeometry.create(3, 3, 3);
+        for (FaceGeometry g : geo) {
+            FaceView fv = new FaceView(g);
+            // pushed radially, so next to an edge a face is a bit closer than m (about m * cos(angle)), never pressed on
+            if (fv.setup(c[0], c[1], c[2])) assertTrue(fv.dE >= 0.5 * m, g.name + " face is only " + fv.dE + " from the virtual eye");
+        }
+    }
+
+    /** The reported bug: the picture jumped when the player walked past an edge of the box. */
+    @Test
+    void virtualEyeMovesContinuouslyWhenTheRealEyeWalksAroundTheBox() {
+        double m = 1.5, step = 0.01;
+        double[] prev = null;
+        // along the front of the box, 0.5 from the north face, from beyond the west edge to beyond the east edge
+        for (double x = -3; x <= 6; x += step) {
+            double[] v = dev.glbbox.render.EyeClamp.pushOut(new double[]{x, 1.5, -0.5}, 3, 3, 3, m);
+            if (prev != null) {
+                double jump = Math.hypot(Math.hypot(v[0] - prev[0], v[1] - prev[1]), v[2] - prev[2]);
+                assertTrue(jump <= 4 * step, "virtual eye jumped by " + jump + " at x=" + x);
+            }
+            prev = v;
+        }
+        // around the corner on a circle 0.4 from the edge, from the west face's side to the north face's side, staying
+        // outside the box (walking THROUGH a window plane makes that face disappear, which is not a jump of the eye)
+        prev = null;
+        for (double a = -1.55; a <= 3.13; a += 0.002) {
+            double[] v = dev.glbbox.render.EyeClamp.pushOut(new double[]{-0.4 * Math.cos(a), 1.5, -0.4 * Math.sin(a)}, 3, 3, 3, m);
+            if (prev != null) assertTrue(Math.hypot(v[0] - prev[0], v[2] - prev[2]) < 0.05, "jump at angle " + a);
+            prev = v;
+        }
+    }
+
+    @Test
+    void realEyeIsKeptForVisibilityWhileTheVirtualEyeDrawsThePicture() {
+        FaceGeometry[] geo = FaceGeometry.create(3, 3, 3);
+        FaceView fv = new FaceView(geo[0]);
+        assertTrue(fv.setup(1.2, 1.7, -1.5));
+        fv.setRealEye(1.2, 1.7, -0.3);
+        assertEquals(-1.5, fv.ez, 1e-12);
+        assertEquals(-0.3, fv.realEz, 1e-12);
+        assertEquals(1.5, fv.dE, 1e-2);
+    }
+
+    @Test
     void mapCountDoesNotOverflowSilently() {
         assertEquals(2 * (20 * 12 + 12 * 20 + 20 * 20), FaceGeometry.mapCount(20, 12, 20));
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,

@@ -41,6 +41,7 @@ tasks.processResources {
 
 tasks.test {
     useJUnitPlatform()
+    jvmArgs("--enable-native-access=ALL-UNNAMED") // the GPU backend calls OpenCL through the foreign-function API
     systemProperty("glbbox.outDir", System.getProperty("glbbox.outDir") ?: layout.buildDirectory.dir("render-out").get().asFile.absolutePath)
     systemProperty("glbbox.glb", System.getProperty("glbbox.glb") ?: "")
     testLogging { events("passed", "failed", "skipped"); showStandardStreams = true }

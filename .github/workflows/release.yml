@@ -33,6 +33,9 @@ jobs:
       - name: Gradle Wrapper でビルド
         run: ./gradlew build
 
+      - name: リソースパック（アップスケール用）の作成
+        run: python3 resourcepack/build_pack.py
+
       - name: ビルド証明（Attestation）の生成
         uses: actions/attest-build-provenance@v2
         with:
@@ -43,6 +46,8 @@ jobs:
         with:
           tag_name: ${{ inputs.tag_name }}
           name: Release ${{ inputs.tag_name }}
-          files: build/libs/GLBBox-*.jar
+          files: |
+            build/libs/GLBBox-*.jar
+            resourcepack/glbbox_mapctl.zip
           generate_release_notes: true
 

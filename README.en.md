@@ -6,7 +6,7 @@ The faces of a block cube are covered with invisible glow item frames holding tr
 For every player, the plugin renders the **perspective projection seen from that player's eye position** into those maps and sends the result to that player only.
 The maps then behave like a window: the model appears to float inside the box, and parallax is correct as you walk around it.
 
-[日本語 README](README.md) · [How it works (Japanese)](docs/HOW_IT_WORKS.md)
+[日本語 README](README.md) · [How it works (Japanese)](docs/HOW_IT_WORKS.md) · [Upscale resource pack manual](docs/RESOURCEPACK.en.md)
 
 ```
         eye E ·
@@ -21,11 +21,13 @@ The maps then behave like a window: the model appears to float inside the box, a
 ## Features
 
 - **Plays GLB (glTF 2.0) as-is**: skinned animation, morph targets, PBR materials, textures.
-- **Any box size**: 1–8 blocks per axis (default 3×3×3), resizable at any time. Model size is configurable too.
+- **Any box size**: 1 block or more per axis, no upper limit (default 3×3×3; height is bounded by the world), resizable at any time. Model size is configurable too.
 - **Grounding**: `ground` aligns the model's feet with the floor of the box (robust against jumps and crouches).
 - **Per-player rendering**: each viewer gets their own image computed from their own eye position, so any number of players can look at the same box without contradictions.
 - **~50 Hz updates**: rendering and sending are decoupled from the 20 Hz server tick (up to 60 Hz configurable).
 - **Quality when close**: exact per-pixel perspective projection, supersampling, trilinear mipmaps, OKLab palette matching, distance-adaptive ordered dithering.
+- **Upscale (x4 – x36)**: covers each block face with 2×2 to 6×6 maps for up to 6× the pixel density (768 px/block). Uses a **resource pack** (not a mod). [Manual](docs/RESOURCEPACK.en.md)
+- **GPU rendering (OpenCL)**: switch the renderer with one command.
 - **Everything by command**: create the box, assign a model, control animation and quality, and read diagnostics, all with `/glbbox`.
 - **MMD converter included**: `tools/mmd2glb.py` bakes a PMX model and a VMD motion into one animated GLB.
 
@@ -35,7 +37,8 @@ The maps then behave like a window: the model appears to float inside the box, a
 |---|---|
 | Server | **Paper 26.1 or newer** (tested on 26.3 and 26.1.2) |
 | Java | **Java 25** (same as Paper 26.x) |
-| Client | Vanilla (no mods) |
+| Client | Vanilla (no mods). The [resource pack](docs/RESOURCEPACK.en.md) is needed **only to view upscaled boxes** |
+| GPU rendering (optional) | An OpenCL 1.2 GPU with 64-bit atomics (`cl_khr_int64_extended_atomics`) |
 
 > **Note:** For fast sending, the plugin uses reflection on Paper's Mojang-mapped internals. On an unexpected version it falls back to `Player#sendMap`, which is slower.
 > Check `fallbackSends` in `/glbbox stats <box>`.
@@ -70,6 +73,48 @@ A big box with the model standing on the floor:
 
 From the console: `glbbox create <name> <block|air> <x> <y> <z> <world>` (x,y,z = minimum corner).
 
+## Upscale (needs the resource pack)
+
+Maps are fixed at 128 px per block. **Upscale** covers each block face with **N×N maps** for N× the pixel density.
+
+| Mode | N×N | Density | Maps (= frames) for 3×3×3 |
+|---|---|---|---|
+| standard | 1×1 | 128 px/block | 54 |
+| `x4` | 2×2 | 256 px/block | 216 |
+| `x9` | 3×3 | 384 px/block | 486 |
+| `x16` | 4×4 | 512 px/block | 864 |
+| `x25` | 5×5 | 640 px/block | 1,350 |
+| `x36` (hyper) | 6×6 | 768 px/block | 1,944 |
+
+```
+/glbbox create fine glass size:3 x16     # choose at creation (x4 / x9 / x16 / x25 / x36)
+/glbbox density fine x36                 # switch later (frames are re-created)
+/glbbox density fine                     # current level; density and map count of each level
+```
+
+**Every viewer needs the `glbbox_mapctl` resource pack** (not a mod: two shader files). Without it the maps overlap; with it, vanilla maps are unchanged.
+
+- **Install**: put `glbbox_mapctl.zip` from the [Releases](../../releases) into `.minecraft/resourcepacks/`, or distribute it with `resource-pack=` in `server.properties`. See the [manual](docs/RESOURCEPACK.en.md#3-installing-it).
+- **How it works**: item frames can only hang on the block lattice, so N×N frames are stacked in one cell. The first 9 pixels of every map hold a colour-coded **header** (which face, which grid size, which cell). The pack's vertex shader finds the header and re-places the quad at 1/N size. Maps without the header (vanilla) are drawn as usual. See chapter 14 of [HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md#14-アップスケールとリソースパック) (Japanese).
+- **Check**: `/glbbox ctltest` shows four frames in one block; they should read `1 2 / 3 4` (`/glbbox ctltest clear` removes them).
+- **Choosing a mode**: when the viewer moves, every tile with a picture is re-sent whole, so the client's throughput (~2,500–3,000 map updates/s here) is the limit. **x9 for walking around**, x25 / x36 for standing and looking ([manual](docs/RESOURCEPACK.en.md#7-load-and-settings)).
+- **Load**: an x36 3×3×3 box has 1,944 frames. The plugin hides frames without a picture per viewer (`render.hide-empty-frames`); GPU rendering and a bigger server heap (`-Xms4G -Xmx6G` or more) are recommended. x25 / x36 are experimental. See the [manual](docs/RESOURCEPACK.en.md#7-load-and-settings).
+
+## GPU rendering (OpenCL)
+
+The CPU renders tiles by default. One command switches to the GPU:
+
+```
+/glbbox render gpu       # all boxes
+/glbbox render cpu
+/glbbox render status    # backend, GPU name, last frame time
+```
+
+- The choice is saved to `render.backend` in `config.yml` and kept across restarts.
+- **Needs** an OpenCL 1.2 GPU driver (part of the usual NVIDIA / AMD / Intel drivers) with 64-bit atomics. Otherwise the reason is shown and the CPU stays active; a render-time error also falls back to the CPU.
+- **How**: projection and triangle binning stay on the CPU; rasterisation, shading and palette conversion run on the GPU. Output matches the CPU path (< 0.01% differing pixels in tests); on a heavy model we measured about 30–40× one CPU thread (56k triangles, RTX 3070).
+- OpenCL is called directly through Java 25's foreign function API; no extra libraries. Add `--enable-native-access=ALL-UNNAMED` to silence the startup warning.
+
 ## Dancing MMD models
 
 `tools/mmd2glb.py` converts a PMX model plus a VMD motion into one animated GLB. Pure Python 3 standard library.
@@ -90,7 +135,10 @@ Permission `glbbox.admin` (default: OP). Aliases: `/gbox`, `/glb`.
 
 | Command | Description |
 |---|---|
-| `/glbbox create <name> [block\|air] [size:WxHxD\|size:N] [x y z [world]]` | Create a box (default: where you look). `air` creates a hollow "hologram" |
+| `/glbbox create <name> [block\|air] [size:WxHxD\|size:N] [x4\|x9\|x16\|x25\|x36] [x y z [world]]` | Create a box (default: where you look; no size limit). `air` creates a hollow "hologram"; `x4`–`x36` are [upscale](#upscale-needs-the-resource-pack) |
+| `/glbbox density <name> [1-6\|x4\|x9\|x16\|x25\|x36]` | Show / change the quality level |
+| `/glbbox opt [reset\|hide\|margin\|preshow\|toggles\|tiles\|minchange\|adapt\|gpuduty ...]` | Switch the optimisations for heavy upscaled boxes one at a time ([Performance tuning](#performance-tuning-glbbox-opt)) |
+| `/glbbox render [cpu\|gpu\|status]` | Switch the renderer, show its state |
 | `/glbbox resize <name> <w> <h> <d>` | Resize later (keeps horizontal centre and floor height, reuses maps, refits the model) |
 | `/glbbox ground <name> [offset]` | Put the feet on the floor; positive lifts, negative sinks |
 | `/glbbox remove <name>` | Remove box and frames |
@@ -98,12 +146,75 @@ Permission `glbbox.admin` (default: OP). Aliases: `/gbox`, `/glb`.
 | `/glbbox anim <name> list \| set <name\|n\|none> \| play \| pause \| stop \| speed <x> \| loop <true\|false> \| time <s>` | Animation control |
 | `/glbbox fit <name> <anim\|static\|none> [size\|auto]` | Model size (longest side in blocks); `auto` fits one pose to 95% of the box |
 | `/glbbox transform <name> scale <x> \| offset <x y z> \| rotate <yaw pitch roll> \| align <center\|ground> \| reset` | Fine placement |
-| `/glbbox quality <name> ss <1-4> \| dither <0-2> \| fps <1-60> \| background <#RRGGBB\|none> \| reset` | Per-box quality |
+| `/glbbox quality <name> ss <1-4> \| dither <0-2> \| fps <1-60> \| background <#RRGGBB\|none> \| mindist <blocks\|off> \| reset` | Per-box quality |
+| `/glbbox ctltest [x y z [world]]` / `ctltest clear` | Upscale check: four frames in one block should read 2×2 |
 | `/glbbox info <name>` / `list` / `tp <name>` / `refresh <name>` / `reload` | Info, list, teleport, respawn frames, reload config and models |
 | `/glbbox stats <name>` | Diagnostics: update interval, job time, eye-estimate error, packets sent |
 | `/glbbox predict [ticks]` / `predict tap <ticks>` | Temporarily adjust eye prediction |
 | `/glbbox debug <name> [on\|off]` | Orientation test pattern |
 | `/glbbox snapshot <name> [x y z]` | Write the faces visible from a position to PNG |
+
+## Performance tuning (`/glbbox opt`)
+
+Upscaled boxes (x16 and above in particular) are heavy on both server and client. `/glbbox opt` switches the optimisations **at runtime, one at a time**, so you can compare their effect. Values are saved to `config.yml`. Defaults are all OFF (or modest).
+
+| Command | `config.yml` key | Default | Meaning |
+|---|---|---|---|
+| `/glbbox opt` | — | — | Show the current settings |
+| `/glbbox opt reset` | — | — | Back to the defaults (the CPU/GPU choice is not reset) |
+| `/glbbox render cpu\|gpu` | `render.backend` | cpu | Render tiles on the CPU or the GPU (OpenCL) |
+| `/glbbox opt hide on\|off` | `render.hide-empty-frames` | off | **Hide** the frames of tiles with no picture from the viewer; the client draws fewer frames, FPS rises |
+| `/glbbox opt inflight <KB\|off>` | `render.max-inflight-kb` | 4096 | **Prevents kicks from sending too much.** While more than this much map data is queued for a connection and not yet flushed to its socket, no new render job starts for that player. When maps come faster than the connection can encode (compress) them, as with the GPU backend at x36, the queue grows without limit, the keep-alive ends up behind it and the player is kicked |
+| `/glbbox opt lag <ms\|off>` | `render.client-lag-limit` | off | **Holds updates back while the client is behind.** Pings (answered by the client's main thread) measure how far behind it is with applying updates; above the limit (try 80 ms) no new render job starts for that player. Prevents "late, then suddenly very fast". Useful with the GPU backend at x36 |
+| `/glbbox opt bundle on\|off` | `render.bundle-updates` | off | **Sends all the maps of one render job as one bundle packet.** The client applies them together once all have arrived, so no frame shows some tiles updated and others not (tiles late / missing for a moment). Matters most when hundreds of maps go out per job (x36) |
+| `/glbbox opt lod on\|off` / `lodstep <blocks>` | `render.lod` / `render.lod-step` | off / 1.5 | **Coarser maps when far away** (LOD — an optional extra for squeezing out more FPS; it does not make close-up viewing lighter. At the default distances the map keeps about 9× the detail the screen can show, so the look is preserved). Depending on the distance from the box surface (in steps of `lod-step`, default 1.5 blocks) 2×2, 3×3, 6×6 … cells share one map: 4–36× fewer frames and updates. **Needs the updated resource pack.** Works only with `hide` ON |
+| `/glbbox opt hidemode item\|entity` | `render.hide-mode` | entity | **How** frames are hidden. `entity` removes the frame from that client (every re-show is a spawn). `item` sends that viewer an **empty item** instead: the entity stays, re-showing is one tiny packet and no spawn, and it is done straight from the render thread the moment a picture appears |
+| `/glbbox opt margin <0-8>` | `render.hide-empty-margin` | 3 | How many tiles **around a picture tile keep their frame**. Small = fewer frames, but model edges (hair tips…) can flicker missing |
+| `/glbbox opt preshow <blocks\|off>` | `render.hide-preshow-distance` | 0.75 | **Show a face's frames in advance** when the viewer is this close to its plane (or about to cross it within ~0.35 s). Shortens the delay when walking round to another face. Large values show many more frames |
+| `/glbbox opt toggles <n>` | `render.frame-toggles-per-tick` | 300 | Max frames **shown per tick and viewer** (hiding: half). Small = fewer server hitches, slower to complete |
+| `/glbbox opt tiles <n/s\|off>` | `render.client-tile-budget` | off | Cap on **map updates per second** sent to the client. Above what it can handle, updates pile up and play back late and too fast. About 2,500–3,000 here |
+| `/glbbox opt minchange <pixels>` | `render.min-changed-pixels` | 0 | A tile that changed in **fewer pixels than this is not sent yet** (kept for later; the periodic full refresh catches up). Fewer updates. Try 20–100 |
+| `/glbbox opt adapt on\|off` | `render.adaptive-rate` | off | **Slow updates down automatically** when the client lags (its end-of-tick packets get late). An alternative to a fixed `tiles` cap |
+| `/glbbox opt gpuduty <0-1\|off>` | `render.gpu-duty` | off | With the GPU backend, the **share of time our rendering may use the GPU**. For when the game and the renderer fight over it. 0.25 waits 4× the job time between jobs |
+
+Per-box quality is set with `/glbbox quality <box> ss <1-4> \| fps <1-60>` (on the GPU, `ss 1` cuts the GPU load to about a quarter).
+
+### Recommended settings
+
+First, **change nothing and use x4–x16.** Then adjust to your setup:
+
+| Setting | Recommendation |
+|---|---|
+| **Mode (x4–x36)** | **x4–x16 are recommended.** x25 and x36 can be selected, but beyond that they need tuning with `opt` and are not stable. On the author's machine, x36 made client FPS drop a lot while moving and caused late updates and kicks. **Whether that is really a lack of hardware, or the larger number of maps (more than x16) making things more complicated and producing delays and glitches, the author does not know.** (Some costs, such as rebuilding map textures on the client, do grow with the number of maps; whether that amount is this PC's limit has not been verified.) |
+| **fps** (`/glbbox quality <box> fps`, or `render.fps`) | Default 30. Raise it (up to 60) for smoother animation and camera tracking; it costs more rendering and sending. Set it to what your machine can take. |
+| **backend** (`/glbbox render gpu`) | **With a reasonably capable discrete graphics card, use `gpu`.** Rendering gets much faster. It can, however, send more updates than the client can apply (x25 and above); hold it back with `opt tiles` or `opt lag`. On integrated or old graphics cards, the CPU backend can be steadier. |
+| **hide** (`/glbbox opt hide on`) | **Recommended if the (client) CPU is weak.** It only hides frames nobody can see, so **the picture hardly changes** while fewer frames are drawn. |
+| **bundle** (`/glbbox opt bundle on`) | **It hardly changes the load.** Use it **only if synchronisation glitches bother you**, e.g. some tiles late or missing for a moment. What it does in extreme setups (x36 on the GPU, poor connections) has not been verified. If nothing bothers you, leave it off. |
+
+**An honest note.**
+- The mechanisms for lightening and tuning have piled up, and **the structure has become quite complex.**
+- **The cause of the instability at x25 and x36 is unknown.** It has not been separated into a real lack of hardware versus delays, glitches and interactions between settings that come with more maps and more complexity. It has not been checked whether a stronger machine shows the same symptoms.
+- The author has one machine (RTX 3070, local server). For some settings it is **not clear whether the effect is real or just noise.** In particular `bundle`, `lag`, `inflight`, `tiles`, `adapt` and `minchange` cannot be called proven.
+- "Helps" in this manual means "should help by how it works". **Check on your own machine: switch them one at a time and compare `/glbbox stats` and FPS.** The reliable way is `opt reset`, then turn them on one by one.
+
+### Pick by symptom
+
+| Symptom | Try first |
+|---|---|
+| Low FPS | `opt hide on`, then `opt margin 2`–`1`; if you look from a distance `opt lod on` (4–36× fewer frames) |
+| FPS drops to single digits while moving, recovers when still | `opt hidemode item` (cheaper hiding and showing) |
+| Model edges flicker missing | raise `opt margin` (2–3) |
+| Delay when walking round to another face | `opt preshow 0.5`–`1.0` |
+| Updates late, then replayed too fast | `opt lag 80` (measures the client's backlog and holds back); then `opt tiles 2500` or `opt adapt on` |
+| Some tiles update a moment late and are missing for a moment | `opt bundle on` (applies one render job's maps together) |
+| Kicked with `keepalive timeout` (x36 etc.) | `opt inflight` (on by default, 4096 KB). On a local server `network-compression-threshold=-1` in `server.properties` also helps |
+| Much heavier when walking across a corner | More maps are visible (two or three faces instead of one). `opt hidemode item`, `opt tiles 1500`, or a lower mode (x25, x16) |
+| Only tracking while moving is choppy | `opt minchange 40` (fewer updates); if not enough, use a lower mode (x9…) |
+| Things go wrong with the GPU renderer | `opt tiles 2500` or `opt adapt on`; if they fight over the GPU, `opt gpuduty 0.25` and `quality <box> ss 1` |
+| Server ticks hitch | lower `opt toggles` (e.g. 150) |
+| Want to isolate the cause | `opt reset`, then switch them on one by one and compare FPS |
+
+`/glbbox stats <box>` also shows `data queued for the connection` (queued amount, jobs held back) and, with `opt lag` on, `client lag`. It shows numbers for each: `client load` (map updates per second), `frames shown to viewer`, and `frame show/hide` (server time spent). Background: [resource pack manual](docs/RESOURCEPACK.en.md#7-load-and-settings).
 
 ## Configuration
 
@@ -111,6 +222,7 @@ Permission `glbbox.admin` (default: OP). Aliases: `/gbox`, `/glb`.
 
 | Key | Default | Meaning |
 |---|---|---|
+| `render.backend` | cpu | `cpu` or `gpu` (OpenCL); `/glbbox render` saves here |
 | `render.fps` | 30 | Max updates per second per box (1–60) |
 | `render.threads` | 0 | Worker threads; 0 = half of the cores (max 8) |
 | `render.view-distance` | 30 | Players farther than this get nothing |
@@ -118,6 +230,8 @@ Permission `glbbox.admin` (default: OP). Aliases: `/gbox`, `/glb`.
 | `render.motion-supersampling` / `motion-speed` | 1 / 1.5 | Samples used while the viewer moves faster than `motion-speed` blocks/s |
 | `render.dither.*` | 0.10–0.65 | Dither strength near/far |
 | `render.prediction.*` | on | Eye prediction |
+| `render.hide-empty-frames` | false | In upscaled boxes, hide frames of empty tiles from each viewer (big client FPS gain) |
+| `render.hide-empty-margin` | 3 | Tiles around a picture tile that keep their frame (0–8) |
 | `render.fps-lod` | 24 / 40 blocks → ½, ¼ | Lower update rate for distant viewers |
 | `frames.orientation.<face>` | none | Per-face rotate/mirror correction |
 
@@ -139,9 +253,20 @@ Measured on the author's machine (one player, `render.fps: 60`, supersampling 2)
 **Getting closer will always look coarser.** Maps have a fixed 128 px per block, so one map pixel subtends about `0.45° / d` for a viewer at distance `d` blocks from the window.
 Big boxes are viewed from farther away and look smooth. See [HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md#10-画質の限界) (Japanese) for the numbers.
 
+### Upscale example
+
+On the author's machine (Ryzen 5 3600 / RTX 3070, one player, x36 3×3×3, ~56k-triangle model):
+
+| | |
+|---|---|
+| Render job | CPU ~105 ms / GPU ~18–23 ms |
+| Frames the client sees | ~250 of 1,944 (`render.hide-empty-frames`) |
+| Server heap | 1 GB → frequent full GCs and late updates; 4–6 GB fixed it |
+
 ## Limitations
 
-- 1–8 blocks per axis (up to 64 map tiles per face).
+- No fixed limit on box size; the height must fit the world, and frame counts grow with the area (and N² for upscale modes).
+- Upscale modes need the resource pack on every viewer and are verified on the vanilla 26.3 client only ([compatibility](docs/RESOURCEPACK.en.md#8-compatibility)).
 - Maps have no partial transparency; edges are decided by a coverage threshold.
 - 244 colours (61 base colours × 4 shades).
 - No Draco/meshopt compression, normal maps, WebP textures, cameras or lights in GLB.
@@ -155,7 +280,9 @@ Big boxes are viewed from farther away and look smooth. See [HOW_IT_WORKS.md](do
 - **Nothing visible**: check `fit` / `transform` (model outside the box?), `view-distance`, and `ERROR=` in `/glbbox info`.
 - **Slow**: set `supersampling` to 1, lower `fps`, tune `render.threads`.
 - **Shaky while moving**: in `/glbbox stats <name>`, "eye source" should read `packet-arrival timeline (exact)` and "job start interval" should be steady.
-- Keep boxes at least 5 blocks apart. Frames are protected (breaking, rotating and taking maps is cancelled).
+- Keep boxes at least 2 blocks apart (checked at creation). Frames are protected (breaking, rotating and taking maps is cancelled).
+- **Upscaled box garbled or overlapping**: the resource pack is not active; see the [troubleshooting table](docs/RESOURCEPACK.en.md#9-troubleshooting).
+- **Upscaled box slow**: use `/glbbox render gpu`, give the server `-Xms4G -Xmx6G` or more, or pick a lower mode.
 
 ## Build
 
@@ -194,14 +321,17 @@ src/main/java/dev/glbbox/
   render/   projection (FaceView), tile rasteriser and shader (TileRenderer), palette, face geometry
   box/      box creation/management, per-player rendering and sending (BoxRuntime),
             eye prediction (EyePredictor, MotionTaps), fast sender (FastMapSender)
+  gpu/      OpenCL renderer (GpuRenderer, OpenCL called through the FFM API)
   command/  /glbbox
+src/main/resources/dev/glbbox/gpu/render.cl   GPU kernels
+resourcepack/  the upscale resource pack (shaders) and scripts to build and verify it
 tools/      mmd2glb.py (PMX + VMD → GLB)
-docs/       explanations and sample images
+docs/       explanations (HOW_IT_WORKS, RESOURCEPACK) and sample images
 ```
 
 ## License
 
-Not set yet. Add a `LICENSE` file before publishing.
+AGPL-3.0 (see [LICENSE](LICENSE)).
 Respect the terms of use of any GLB / MMD assets you load.
 
 ## About Predecessors
