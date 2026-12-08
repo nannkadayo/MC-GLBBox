@@ -6,6 +6,7 @@ package dev.glbbox.render;
  *
  * <p>Layout, one nibble per pixel (nibble -> palette colour via {@link #PALETTE}):
  * <pre>0xA 0x5 0xC | display facing | grid size N | cell i | cell j | depth | xor of the first eight</pre>
+ * (grids larger than 15 add three texels, see {@link #nibbles})
  * "display facing" is the face the picture belongs on (shader codes: 0 N, 1 S, 2 W, 3 E, 4 UP, 5 DOWN); the shader
  * draws the map at 1/N size in cell (i, j) of an N x N grid on that face's block-face, whichever way the item frame
  * itself hangs. All frames of a face cell hang in that one cell (fixed frames may overlap, so a facing is reused when
@@ -26,7 +27,7 @@ public final class ControlBlock {
 
     /** Is k a supported grid size (maps per block along an axis)? */
     public static boolean supported(int k) {
-        return k >= 1 && k <= 6;
+        return k >= 1 && k <= 31; // grid size, cell and span: 5 bits (one nibble, plus one bit in the extended header)
     }
 
     /**
@@ -54,17 +55,36 @@ public final class ControlBlock {
         return sub % SLOTS;
     }
 
+    /** Texels of the extended header (grids larger than 15): see {@link #nibbles}. */
+    public static final int EXT_TEXELS = 3;
+    /** The extended header says so by a grid size of 0 in the base header (never valid there). */
+    public static final int EXT_MAGIC = 14;
+
+    /**
+     * The header nibbles. Values up to 15 fit the 9-nibble header. A grid larger than 15 (cells, i, j or span above 15) needs a
+     * fifth bit: the header then has a grid size of 0 in its fourth field (the sign of the extension) and three more texels:
+     * <pre>... | 0 | i & 15 | j & 15 | span & 15 | xor | N & 15 | high bits (N, i, j, span) | N&15 ^ high ^ 0xE</pre>
+     */
     public static int[] nibbles(int display, int cells, int gi, int gj, int span) {
-        int[] n = {10, 5, 12, display, cells, gi, gj, span, 0};
+        boolean ext = cells > 15 || gi > 15 || gj > 15 || span > 15;
+        int[] n = new int[ext ? TEXELS + EXT_TEXELS : TEXELS];
+        n[0] = 10; n[1] = 5; n[2] = 12; n[3] = display;
+        n[4] = ext ? 0 : cells;
+        n[5] = gi & 15; n[6] = gj & 15; n[7] = span & 15;
         for (int k = 0; k < TEXELS - 1; k++) n[TEXELS - 1] ^= n[k];
+        if (ext) {
+            n[TEXELS] = cells & 15;
+            n[TEXELS + 1] = (cells >> 4) | ((gi >> 4) << 1) | ((gj >> 4) << 2) | ((span >> 4) << 3);
+            n[TEXELS + 2] = n[TEXELS] ^ n[TEXELS + 1] ^ EXT_MAGIC;
+        }
         return n;
     }
 
     /** The control pixels (palette indices) to put at the top-left of the map. */
     public static byte[] pixels(int display, int cells, int gi, int gj, int span) {
         int[] n = nibbles(display, cells, gi, gj, span);
-        byte[] b = new byte[TEXELS];
-        for (int k = 0; k < TEXELS; k++) b[k] = (byte) PALETTE[n[k]];
+        byte[] b = new byte[n.length];
+        for (int k = 0; k < n.length; k++) b[k] = (byte) PALETTE[n[k]];
         return b;
     }
 

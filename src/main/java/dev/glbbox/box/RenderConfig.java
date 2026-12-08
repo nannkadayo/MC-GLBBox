@@ -13,6 +13,18 @@ public final class RenderConfig {
     /** Tile renderer: "cpu" (default) or "gpu" (OpenCL). Switchable at runtime with /glbbox render. */
     public String backend = "cpu";
     public int fps = 30;
+    /**
+     * x36 and above (6 or more maps per block along an axis) are not usable normally: the client cannot keep up. They can only be
+     * chosen after /glbbox unlock. Boxes that already have such a mode keep working.
+     */
+    public static final int LOCKED_FROM = 6;
+    public volatile boolean extremeUnlocked = false;
+
+    public boolean isLocked(int k) {
+        return k >= LOCKED_FROM && !extremeUnlocked;
+    }
+    /** Period of the render scheduler (ms): jobs can only start on its ticks, so the real update rate is 1000 / (n * schedulerMs). Read at start-up. */
+    public int schedulerMs = 4;
     /** Upscaled boxes: hide the item frames of empty tiles from each viewer (far fewer entities for the client to draw). */
     public volatile boolean hideEmptyFrames = false;
     /** Level of detail: a viewer far from an upscaled box gets maps that each cover span x span cells (4-36x fewer frames and updates). Needs hideEmptyFrames. */
@@ -88,10 +100,10 @@ public final class RenderConfig {
 
     /**
      * Quality levels of a box (maps per block along an axis): 1 = standard (one map per block face, 128 px/block);
-     * 2 = "x4 upscale" (2 x 2 maps, 256 px/block); 3 = "x16 upscale" (4 x 4 maps, 512 px/block); 4 = "x36 hyper" (6 x 6 maps, 768 px/block, experimental); 5 = "x9" (3 x 3); 6 = "x25" (5 x 5). The upscale levels need
+     * 2 = "x4 upscale" (2 x 2 maps, 256 px/block); 3 = "x16 upscale" (4 x 4 maps, 512 px/block); 4 = "x36 hyper" (6 x 6 maps, 768 px/block, experimental); 5 = "x9" (3 x 3); 6 = "x25" (5 x 5); 7 = "x49" (7 x 7); 8 = "x64" (8 x 8); 9 = "x81" (9 x 9); 10 = "x100" (10 x 10); 11 = "x121" (11 x 11); 12 = "x144" (12 x 12); 13 = "x169" (13 x 13); 14 = "x196" (14 x 14); 15 = "x225" (15 x 15); 16 = "x256" (16 x 16); 17 = "x289" (17 x 17); 18 = "x324" (18 x 18); 19 = "x361" (19 x 19); 20 = "x400" (20 x 20); 21 = "x441" (21 x 21). The upscale levels need
      * the resource pack glbbox_mapctl on the client.
      */
-    public static final int[] LEVEL_DENSITY = {1, 2, 4, 6, 3, 5};
+    public static final int[] LEVEL_DENSITY = {1, 2, 4, 6, 3, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
     public static final int MAX_LEVEL = LEVEL_DENSITY.length;
 
     /** @return maps per block along each axis for a level (1-based), or -1 if the level does not exist */
@@ -112,7 +124,9 @@ public final class RenderConfig {
         if (rs != null) {
             r.threads = rs.getInt("threads", 0);
             r.backend = "gpu".equalsIgnoreCase(rs.getString("backend", "cpu")) ? "gpu" : "cpu";
-            r.fps = clampI(rs.getInt("fps", 30), 1, 60);
+            r.fps = clampI(rs.getInt("fps", 30), 1, 240);
+            r.schedulerMs = clampI(rs.getInt("scheduler-ms", 4), 1, 10);
+            r.extremeUnlocked = rs.getBoolean("unlock-extreme", false);
             r.hideEmptyFrames = rs.getBoolean("hide-empty-frames", false);
             r.lodEnabled = rs.getBoolean("lod", false);
             r.lodStep = Math.max(0.3, rs.getDouble("lod-step", 1.5));

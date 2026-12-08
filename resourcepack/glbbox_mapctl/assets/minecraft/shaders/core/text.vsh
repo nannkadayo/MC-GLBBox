@@ -10,9 +10,11 @@
 //         0xA 0x5 0xC  magic | normal | N | i | j | span | checksum
 //     normal = facing of the DISPLAY plane (0 N,1 S,2 W,3 E,4 U,5 D), N = grid size, (i,j) = this map's grid cell,
 //     span = how many grid cells the map covers along each axis (0/1 = one; more = a coarser map for a viewer far away).
+//     Grids larger than 15 do not fit a nibble: the header then has N = 0 and three more texels (9..11):
+//     N & 15 | high bits (N, i, j, span: one each) | N&15 ^ high ^ 0xE, and i, j, span hold their low four bits.
 //     The quad is moved to cell (i,j) of an NxN grid on that display plane, at span/N size, whatever its own facing is.
 //   * Maps without a valid control block (every vanilla map) are drawn exactly as before.
-// The fragment shader replaces the control texels by the row below.
+// The fragment shader replaces the control texels (9, or 12 with the extended header) by the row below.
 
 #if !defined(IS_GUI) && !defined(IS_SEE_THROUGH)
 #include <minecraft:fog.glsl>
@@ -105,7 +107,7 @@ int nibbleOf(vec4 c) {
     return -1;
 }
 
-// Offset to add to the vertex; flag = 1 when the map carries a valid control block.
+// Offset to add to the vertex; flag = 1 when the map carries a valid control block (2 with the extended header).
 vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
     flag = 0.0;
     if (color.r < 0.999 || color.g < 0.999 || color.b < 0.999 || color.a < 0.999) return vec3(0.0);
@@ -121,7 +123,21 @@ vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
         if (k < 8) sum ^= n[k];
     }
     if (n[0] != 10 || n[1] != 5 || n[2] != 12 || n[8] != sum) return vec3(0.0);
-    int disp = n[3], cells = n[4], gi = n[5], gj = n[6], span = max(n[7], 1);
+    int disp = n[3], cells = n[4], gi = n[5], gj = n[6], span = n[7];
+    float ctl = 1.0;
+    if (cells == 0) {
+        // extended header (grids larger than 15): three more texels carry the fifth bit of N, i, j and span
+        int e0 = nibbleOf(texelFetch(Sampler0, ivec2(9, 0), 0));
+        int e1 = nibbleOf(texelFetch(Sampler0, ivec2(10, 0), 0));
+        int e2 = nibbleOf(texelFetch(Sampler0, ivec2(11, 0), 0));
+        if (e0 < 0 || e1 <= 0 || e2 != (e0 ^ e1 ^ 14)) return vec3(0.0);
+        cells = e0 + 16 * (e1 & 1);
+        gi += 16 * ((e1 >> 1) & 1);
+        gj += 16 * ((e1 >> 2) & 1);
+        span += 16 * ((e1 >> 3) & 1);
+        ctl = 2.0;
+    }
+    span = max(span, 1);
     if (disp > 5 || cells < 1 || gi + span > cells || gj + span > cells) return vec3(0.0);
 
     // the map covers span x span cells of the grid (1 normally; more for a viewer far away: level of detail)
@@ -131,7 +147,7 @@ vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
     vec3 target = -FACE_DIR[disp] * MAP_REACH
         + FACE_U[disp] * ((float(gi) + 0.5 * sp) * inv - 0.5) + FACE_V[disp] * ((float(gj) + 0.5 * sp) * inv - 0.5)
         + (FACE_U[disp] * (uv.x - 0.5) + FACE_V[disp] * (uv.y - 0.5)) * inv * sp;
-    flag = 1.0;
+    flag = ctl;
     return target - current;
 }
 #endif

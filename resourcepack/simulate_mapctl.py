@@ -76,7 +76,12 @@ def shader_offset(pos, color, uv, cam_off, texels):
         n.append(v)
         if k < 8: s ^= v
     if n[0] != 10 or n[1] != 5 or n[2] != 12 or n[8] != s: return None
-    disp, cells, gi, gj, span = n[3], n[4], n[5], n[6], max(n[7], 1)
+    disp, cells, gi, gj, span = n[3], n[4], n[5], n[6], n[7]
+    if cells == 0:                      # extended header (grids larger than 15)
+        e = [nibble_of(texels[9 + k]) if len(texels) > 9 + k else -1 for k in range(3)]
+        if e[0] < 0 or e[1] <= 0 or e[2] != (e[0] ^ e[1] ^ 14): return None
+        cells = e[0] + 16 * (e[1] & 1); gi += 16 * ((e[1] >> 1) & 1); gj += 16 * ((e[1] >> 2) & 1); span += 16 * ((e[1] >> 3) & 1)
+    span = max(span, 1)
     if disp > 5 or cells < 1 or gi + span > cells or gj + span > cells: return None
     inv = 1.0 / cells
     cur = [-DIR[f][i] * MAP_REACH + U[f][i] * (uv[0] - 0.5) + V[f][i] * (uv[1] - 0.5) for i in range(3)]
@@ -85,10 +90,14 @@ def shader_offset(pos, color, uv, cam_off, texels):
     return [tgt[i] - cur[i] for i in range(3)]
 
 def control_texels(disp, cells, gi, gj, span=0, corrupt=False):
-    nib = [10, 5, 12, disp, cells, gi, gj, span]
+    ext = cells > 15 or gi > 15 or gj > 15 or span > 15
+    nib = [10, 5, 12, disp, 0 if ext else cells, gi & 15, gj & 15, span & 15]
     s = 0
     for v in nib: s ^= v
     nib.append(s ^ (1 if corrupt else 0))
+    if ext:
+        hi = (cells >> 4) | ((gi >> 4) << 1) | ((gj >> 4) << 2) | ((span >> 4) << 3)
+        nib += [cells & 15, hi, (cells & 15) ^ hi ^ 14]
     return [(*[f32(c) for c in REF[v]], 1.0) for v in nib]
 
 def cross(a, b): return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
@@ -104,7 +113,7 @@ for trial in range(300):
     centre = [cell[i] + 0.5 for i in range(3)]
     for phys in range(6):
         for disp in range(6):
-            for cells, span in ((1, 1), (2, 1), (3, 1), (4, 1), (6, 1), (4, 2), (6, 2), (6, 3), (6, 6), (4, 4), (2, 2), (3, 3), (5, 1)):
+            for cells, span in ((1, 1), (2, 1), (3, 1), (4, 1), (6, 1), (4, 2), (6, 2), (6, 3), (6, 6), (4, 4), (2, 2), (3, 3), (5, 1), (7, 1), (7, 7), (8, 1), (8, 2), (8, 4), (8, 8), (9, 1), (9, 3), (10, 1), (10, 5), (10, 10), (11, 1), (11, 11), (12, 1), (12, 4), (12, 12), (13, 1), (13, 13), (14, 1), (14, 7), (15, 1), (15, 5), (15, 15), (16, 1), (16, 2), (16, 16), (17, 1), (17, 17), (18, 1), (18, 3), (18, 18), (19, 19), (20, 5), (21, 7), (21, 21)):
                 gi, gj = span * random.randrange(cells // span), span * random.randrange(cells // span)
                 texels = control_texels(disp, cells, gi, gj, 0 if span == 1 and random.random() < 0.5 else span)  # span 0 and 1 mean the same
                 own = list(centre)
@@ -153,5 +162,8 @@ assert shader_offset(rel_ok, (1,1,1,1), (0.3, 1.0), cam_off, good) is None
 assert shader_offset(rel_ok, (1,0.5,1,1), (0.0, 1.0), cam_off, good) is None
 off_lattice = [f32(4.2 - cam[0]), f32(3.0 - cam[1]), f32(8.0 + MAP_PLANE - cam[2])]
 assert shader_offset(off_lattice, (1,1,1,1), (0.0, 1.0), cam_off, good) is None
+bad_ext = control_texels(0, 18, 3, 3, 3)
+bad_ext[11] = bad_ext[3]
+assert shader_offset(rel_ok, (1,1,1,1), (0.0, 1.0), cam_off, bad_ext) is None
 print("maps without a valid control block (bad magic/checksum, vanilla colours, wrong UV/colour, off-lattice): untouched")
 print("OK")

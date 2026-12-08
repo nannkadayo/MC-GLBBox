@@ -32,11 +32,37 @@ class ControlBlockTest {
     }
 
     @Test
+    void gridsLargerThan15UseTheExtendedHeader() {
+        int[] n = ControlBlock.nibbles(3, 18, 17, 1, 2);
+        assertEquals(ControlBlock.TEXELS + ControlBlock.EXT_TEXELS, n.length);
+        assertEquals(0, n[4], "grid size field 0 marks the extension");
+        assertEquals(17 & 15, n[5]);
+        assertEquals(1, n[6]);
+        assertEquals(2, n[7]);
+        int x = 0;
+        for (int k = 0; k < ControlBlock.TEXELS - 1; k++) x ^= n[k];
+        assertEquals(x, n[ControlBlock.TEXELS - 1], "the base checksum covers the low nibbles");
+        assertEquals(18 & 15, n[9]);
+        int hi = n[10];
+        assertEquals(18, (n[9] + 16 * (hi & 1)));
+        assertEquals(17, (n[5] + 16 * ((hi >> 1) & 1)));
+        assertEquals(1, (n[6] + 16 * ((hi >> 2) & 1)));
+        assertEquals(2, (n[7] + 16 * ((hi >> 3) & 1)));
+        assertEquals(n[9] ^ n[10] ^ ControlBlock.EXT_MAGIC, n[11]);
+        assertEquals(12, ControlBlock.pixels(3, 18, 17, 1, 2).length);
+        assertEquals(9, ControlBlock.pixels(3, 15, 14, 1, 1).length, "15 and below keep the 9-texel header");
+        // N = 16, span 16: low nibbles are all 0, the high bits carry it
+        int[] m = ControlBlock.nibbles(0, 16, 0, 0, 16);
+        assertEquals(0, m[4]);
+        assertEquals(1 | (1 << 3), m[10]);
+    }
+
+    @Test
     void layersNeededForEachGrid() {
         assertEquals(1, ControlBlock.layers(1));
         assertEquals(1, ControlBlock.layers(2));
         assertEquals(1, ControlBlock.layers(4)); // 16 maps all hang in the face cell: fixed frames may overlap
-        assertTrue(ControlBlock.supported(1) && ControlBlock.supported(2) && ControlBlock.supported(4) && ControlBlock.supported(3) && ControlBlock.supported(5) && ControlBlock.supported(6) && !ControlBlock.supported(7));
+        assertTrue(ControlBlock.supported(1) && ControlBlock.supported(2) && ControlBlock.supported(4) && ControlBlock.supported(3) && ControlBlock.supported(5) && ControlBlock.supported(6) && ControlBlock.supported(7) && ControlBlock.supported(18) && ControlBlock.supported(31) && !ControlBlock.supported(32));
     }
 
     private static void everyBlockCellHasDistinctSubMaps(int k) {
@@ -75,6 +101,21 @@ class ControlBlockTest {
         everyBlockCellHasDistinctSubMaps(5);
         everyBlockCellHasDistinctSubMaps(4);
         everyBlockCellHasDistinctSubMaps(6);
+        everyBlockCellHasDistinctSubMaps(7);
+        everyBlockCellHasDistinctSubMaps(8);
+        everyBlockCellHasDistinctSubMaps(9);
+        everyBlockCellHasDistinctSubMaps(10);
+        everyBlockCellHasDistinctSubMaps(11);
+        everyBlockCellHasDistinctSubMaps(12);
+        everyBlockCellHasDistinctSubMaps(13);
+        everyBlockCellHasDistinctSubMaps(14);
+        everyBlockCellHasDistinctSubMaps(15);
+        everyBlockCellHasDistinctSubMaps(16);
+        everyBlockCellHasDistinctSubMaps(17);
+        everyBlockCellHasDistinctSubMaps(18);
+        everyBlockCellHasDistinctSubMaps(19);
+        everyBlockCellHasDistinctSubMaps(20);
+        everyBlockCellHasDistinctSubMaps(21);
     }
 
     @Test

@@ -51,16 +51,16 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
     private void help(CommandSender s) {
         head(s, "=== GLBBox ===");
         String[] lines = {
-                "/glbbox create <名前> [ブロック|air] [size:幅x高x奥|size:N] [x4|x9|x16|x25|x36|lv:N] [x y z [ワールド]]  箱と額縁を作成(既定3x3x3、上限なし、x4/x9/x16/x25/x36=アップスケール、視線の先に設置)",
+                "/glbbox create <名前> [ブロック|air] [size:幅x高x奥|size:N] [x4|x9|x16|x25|lv:N] [x y z [ワールド]]  箱と額縁を作成(既定3x3x3、上限なし、x4/x9/x16/x25=アップスケール、視線の先に設置)",
                 "/glbbox resize <名前> <幅> <高さ> <奥行>   箱の大きさを後から変更 (1つだけ指定すると立方体)",
-                "/glbbox density <名前> [1〜6|x4|x9|x16|x25|x36] 画質レベルを表示/変更 (1=標準、2=x4: 1ブロックを 2x2 枚、3=x16: 4x4 枚、4=x36 hyper: 6x6 枚、5=x9: 3x3 枚、6=x25: 5x5 枚。要リソースパック glbbox_mapctl)",
+                "/glbbox density <名前> [x4|x9|x16|x25] 画質レベルを表示/変更 (1=標準、2=x4: 1ブロックを 2x2 枚、3=x16: 4x4 枚、5=x9: 3x3 枚、6=x25: 5x5 枚。要リソースパック glbbox_mapctl)",
                 "/glbbox ground <名前> [補正]            足を床に接地 (補正: +で浮かす / -で沈める、ブロック単位)",
                 "/glbbox model <名前> <ファイル|none>   plugins/GLBBox/models/ のGLBを割り当て",
                 "/glbbox models                         利用可能なGLB一覧",
                 "/glbbox anim <名前> list|set <名前|none>|play|pause|stop|speed <x>|loop <true|false>|time <秒>",
                 "/glbbox fit <名前> <anim|static|none> [サイズ|auto]   収め方とモデルの大きさ(ブロック数。autoは1ポーズが箱いっぱいになる大きさ)",
                 "/glbbox transform <名前> scale <x> | offset <x y z> | rotate <yaw pitch roll> | align <center|ground> | reset",
-                "/glbbox quality <名前> ss <1-4> | dither <0-2> | fps <1-60> | background <#RRGGBB|none> | mindist <ブロック|off> | reset",
+                "/glbbox quality <名前> ss <1-4> | dither <0-2> | fps <1-240> | background <#RRGGBB|none> | mindist <ブロック|off> | reset",
                 "/glbbox debug <名前> [on|off]          向き確認用のテストパターン",
                 "/glbbox render [cpu|gpu|status]        描画をCPU/GPU(OpenCL)で切り替え。引数なし/status で現在の状態 (config: render.backend)",
                 "/glbbox opt [status|hide on|off|margin n|preshow x|toggles n|tiles n|reset]  大きいアップスケール向けの軽量化を、1つずつ切り替える",
@@ -94,6 +94,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                 case "predict" -> predict(s, a);
                 case "render" -> render(s, a);
                 case "opt" -> opt(s, a);
+                case "unlock" -> unlock(s, a);
                 case "frametest" -> frameTest(s, a);
                 case "ctltest" -> ctlTest(s, a);
                 default -> {
@@ -167,6 +168,36 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                 level = 5;
             } else if (tl.equals("x25")) {
                 level = 6;
+            } else if (tl.equals("x49")) {
+                level = 7;
+            } else if (tl.equals("x64")) {
+                level = 8;
+            } else if (tl.equals("x81")) {
+                level = 9;
+            } else if (tl.equals("x100")) {
+                level = 10;
+            } else if (tl.equals("x121")) {
+                level = 11;
+            } else if (tl.equals("x144")) {
+                level = 12;
+            } else if (tl.equals("x169")) {
+                level = 13;
+            } else if (tl.equals("x196")) {
+                level = 14;
+            } else if (tl.equals("x225")) {
+                level = 15;
+            } else if (tl.equals("x256")) {
+                level = 16;
+            } else if (tl.equals("x289")) {
+                level = 17;
+            } else if (tl.equals("x324")) {
+                level = 18;
+            } else if (tl.equals("x361")) {
+                level = 19;
+            } else if (tl.equals("x400")) {
+                level = 20;
+            } else if (tl.equals("x441")) {
+                level = 21;
             } else if (tl.startsWith("lv:") || tl.startsWith("density:")) {
                 level = Integer.parseInt(t.substring(t.indexOf(':') + 1));
             } else {
@@ -427,7 +458,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
             }
             case "fps" -> {
                 int v = Integer.parseInt(need(a, 3));
-                if (v < 0 || v > 60) throw new IllegalArgumentException("fps は 1〜60 (0=設定に従う)");
+                if (v < 0 || v > 240) throw new IllegalArgumentException("fps は 1〜240 (0=設定に従う)");
                 d.fps = v;
             }
             case "background" -> {
@@ -659,6 +690,19 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
             }
         } catch (NumberFormatException | ArrayIndexOutOfBoundsException ex) {
             err(s, "値が必要です(例: /glbbox opt margin 3)");
+        }
+    }
+
+    /** /glbbox unlock [on|off]: x36 and above stay hidden and refused until this is run. */
+    private void unlock(CommandSender s, String[] a) {
+        boolean on = a.length < 2 || !a[1].equalsIgnoreCase("off");
+        plugin.cfg().extremeUnlocked = on;
+        saveOpt("render.unlock-extreme", on);
+        if (on) {
+            ok(s, "x36 以上のモードをアンロックしました(x36 / x49 / x64 / x81 / x100 / x121 / x144 / x169 / x196 / x225 / x256 / x289 / x324 / x361 / x400 / x441)。");
+            info(s, "これらは、ふだんは動作が安定しません(クライアントの FPS の低下、更新の遅れ、切断)。小さな箱(size:1)から試してください。ロックし直すには /glbbox unlock off");
+        } else {
+            ok(s, "x36 以上のモードをロックしました。すでにそのモードの箱は、そのまま動きます。");
         }
     }
 
@@ -900,6 +944,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
             StringBuilder sb = new StringBuilder("選べるレベル:");
             for (int i = 1; i <= dev.glbbox.box.RenderConfig.MAX_LEVEL; i++) {
                 int k = plugin.cfg().densityOf(i);
+                if (plugin.cfg().isLocked(k)) continue;
                 sb.append(" ").append(levelName(i)).append("=").append(128 * k).append("px/ブロック(")
                         .append(dev.glbbox.render.FaceGeometry.mapCount(d.sx, d.sy, d.sz, k)).append("枚)");
             }
@@ -907,7 +952,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
             return;
         }
         String arg = a[2].toLowerCase(Locale.ROOT);
-        int level = arg.equals("x4") ? 2 : arg.equals("x16") ? 3 : arg.equals("x36") || arg.equals("hyper") ? 4 : arg.equals("x9") ? 5 : arg.equals("x25") ? 6 : Integer.parseInt(arg.replace("lv", ""));
+        int level = arg.equals("x4") ? 2 : arg.equals("x16") ? 3 : arg.equals("x36") || arg.equals("hyper") ? 4 : arg.equals("x9") ? 5 : arg.equals("x25") ? 6 : arg.equals("x49") ? 7 : arg.equals("x64") ? 8 : arg.equals("x81") ? 9 : arg.equals("x100") ? 10 : arg.equals("x121") ? 11 : arg.equals("x144") ? 12 : arg.equals("x169") ? 13 : arg.equals("x196") ? 14 : arg.equals("x225") ? 15 : arg.equals("x256") ? 16 : arg.equals("x289") ? 17 : arg.equals("x324") ? 18 : arg.equals("x361") ? 19 : arg.equals("x400") ? 20 : arg.equals("x441") ? 21 : Integer.parseInt(arg.replace("lv", ""));
         int n = plugin.boxes().setDensity(b, level);
         ok(s, "箱 '" + d.name + "' を " + levelName(plugin.cfg().levelOf(d.density)) + " (" + 128 * d.density + " px/ブロック) にしました (額縁 " + n + "/" + d.mapCount()
                 + ")。モデルは自動で再フィットされます。");
@@ -915,7 +960,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
     }
 
     private static String levelName(int level) {
-        return level == 1 ? "lv1(標準)" : level == 2 ? "lv2(x4)" : level == 3 ? "lv3(x16)" : level == 4 ? "lv4(x36 hyper)" : level == 5 ? "lv5(x9)" : level == 6 ? "lv6(x25)" : "lv" + level;
+        return level == 1 ? "lv1(標準)" : level == 2 ? "lv2(x4)" : level == 3 ? "lv3(x16)" : level == 4 ? "lv4(x36 hyper)" : level == 5 ? "lv5(x9)" : level == 6 ? "lv6(x25)" : level == 7 ? "lv7(x49)" : level == 8 ? "lv8(x64)" : level == 9 ? "lv9(x81)" : level == 10 ? "lv10(x100)" : level == 11 ? "lv11(x121)" : level == 12 ? "lv12(x144)" : level == 13 ? "lv13(x169)" : level == 14 ? "lv14(x196)" : level == 15 ? "lv15(x225)" : level == 16 ? "lv16(x256)" : level == 17 ? "lv17(x289)" : level == 18 ? "lv18(x324)" : level == 19 ? "lv19(x361)" : level == 20 ? "lv20(x400)" : level == 21 ? "lv21(x441)" : "lv" + level;
     }
 
     private void ground(CommandSender s, BoxRuntime b, String[] a) {
@@ -960,8 +1005,8 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
             l.add("x16");
             l.add("x9");
             l.add("x25");
-            l.add("x36");
-            for (int i = 1; i <= dev.glbbox.box.RenderConfig.MAX_LEVEL; i++) l.add("lv:" + i);
+            if (plugin.cfg().extremeUnlocked) l.addAll(List.of("x36", "x49", "x64", "x81", "x100", "x121", "x144", "x169", "x196", "x225", "x256", "x289", "x324", "x361", "x400", "x441"));
+            for (int i = 1; i <= dev.glbbox.box.RenderConfig.MAX_LEVEL; i++) if (!plugin.cfg().isLocked(plugin.cfg().densityOf(i))) l.add("lv:" + i);
             return filter(l, a[a.length - 1]);
         }
         if (a.length == 3) {
@@ -978,7 +1023,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                 case "debug": return filter(List.of("on", "off"), a[2]);
                 case "density": {
                     List<String> l = new ArrayList<>();
-                    for (int i = 1; i <= dev.glbbox.box.RenderConfig.MAX_LEVEL; i++) l.add(Integer.toString(i));
+                    for (int i = 1; i <= dev.glbbox.box.RenderConfig.MAX_LEVEL; i++) if (!plugin.cfg().isLocked(plugin.cfg().densityOf(i))) l.add(Integer.toString(i));
                     return filter(l, a[2]);
                 }
                 default: return List.of();

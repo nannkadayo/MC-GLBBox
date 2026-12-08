@@ -159,7 +159,7 @@ public final class GlbBoxPlugin extends JavaPlugin {
             } catch (Throwable t) {
                 getLogger().warning("render scheduler: " + t);
             }
-        }, 100, 6, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }, 100_000, Math.max(1, cfg.schedulerMs) * 1000L, java.util.concurrent.TimeUnit.MICROSECONDS);
         saver = Bukkit.getScheduler().runTaskTimer(this, () -> boxes.saveIfRequested(), 600L, 600L);
         getLogger().info("GLBBox enabled: " + boxes.all().size() + " box(es), " + cfg.threads + " render thread(s).");
     }

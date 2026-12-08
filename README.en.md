@@ -24,9 +24,9 @@ The maps then behave like a window: the model appears to float inside the box, a
 - **Any box size**: 1 block or more per axis, no upper limit (default 3×3×3; height is bounded by the world), resizable at any time. Model size is configurable too.
 - **Grounding**: `ground` aligns the model's feet with the floor of the box (robust against jumps and crouches).
 - **Per-player rendering**: each viewer gets their own image computed from their own eye position, so any number of players can look at the same box without contradictions.
-- **~50 Hz updates**: rendering and sending are decoupled from the 20 Hz server tick (up to 60 Hz configurable).
+- **~50 Hz updates**: rendering and sending are decoupled from the 20 Hz server tick (up to 240 Hz configurable).
 - **Quality when close**: exact per-pixel perspective projection, supersampling, trilinear mipmaps, OKLab palette matching, distance-adaptive ordered dithering.
-- **Upscale (x4 – x36)**: covers each block face with 2×2 to 6×6 maps for up to 6× the pixel density (768 px/block). Uses a **resource pack** (not a mod). [Manual](docs/RESOURCEPACK.en.md)
+- **Upscale (x4 – x441)**: covers each block face with 2×2 to 21×21 maps for up to 21× the pixel density (768 px/block). Uses a **resource pack** (not a mod). [Manual](docs/RESOURCEPACK.en.md)
 - **GPU rendering (OpenCL)**: switch the renderer with one command.
 - **Everything by command**: create the box, assign a model, control animation and quality, and read diagnostics, all with `/glbbox`.
 - **MMD converter included**: `tools/mmd2glb.py` bakes a PMX model and a VMD motion into one animated GLB.
@@ -84,11 +84,30 @@ Maps are fixed at 128 px per block. **Upscale** covers each block face with **N�
 | `x9` | 3×3 | 384 px/block | 486 |
 | `x16` | 4×4 | 512 px/block | 864 |
 | `x25` | 5×5 | 640 px/block | 1,350 |
-| `x36` (hyper) | 6×6 | 768 px/block | 1,944 |
+| `x36` (hyper) 🔒 | 6×6 | 768 px/block | 1,944 |
+| `x49` 🔒 | 7×7 | 896 px/block | 2,646 |
+| `x64` 🔒 | 8×8 | 1,024 px/block | 3,456 |
+| `x81` 🔒 | 9×9 | 1,152 px/block | 4,374 |
+| `x100` 🔒 | 10×10 | 1,280 px/block | 5,400 |
+| `x121` 🔒 | 11×11 | 1,408 px/block | 6,534 |
+| `x144` 🔒 | 12×12 | 1,536 px/block | 7,776 |
+| `x169` 🔒 | 13×13 | 1,664 px/block | 9,126 |
+| `x196` 🔒 | 14×14 | 1,792 px/block | 10,584 |
+| `x225` 🔒 | 15×15 | 1,920 px/block | 12,150 |
+| `x256` 🔒 | 16×16 | 2,048 px/block | 13,824 |
+| `x289` 🔒 | 17×17 | 2,176 px/block | 15,606 |
+| `x324` 🔒 | 18×18 | 2,304 px/block | 17,496 |
+| `x361` 🔒 | 19×19 | 2,432 px/block | 19,494 |
+| `x400` 🔒 | 20×20 | 2,560 px/block | 21,600 |
+| `x441` 🔒 | 21×21 | 2,688 px/block | 23,814 |
+
+🔒 **x36 and above are locked by default.** They are not usable normally (client FPS drops a lot, updates are late, players get disconnected). While locked they are not offered in tab completion and are refused if typed. To use them, **an OP runs `/glbbox unlock`** (saved in `render.unlock-extreme`); `/glbbox unlock off` locks them again. Boxes that already use such a mode keep working.
+
+Note: x49 and above (x49, x64, x81, x100, x121, x144, x169, x196, x225, x256, x289, x324, x361, x400, x441) have not been run in the game (only the placement and shader maths are tested). A 3×3×3 box has 2,646–23,814 frames.
 
 ```
-/glbbox create fine glass size:3 x16     # choose at creation (x4 / x9 / x16 / x25 / x36)
-/glbbox density fine x36                 # switch later (frames are re-created)
+/glbbox create fine glass size:3 x16     # choose at creation (x4 / x9 / x16 / x25; x36 and above need `/glbbox unlock`)
+/glbbox density fine x25                 # switch later (frames are re-created)
 /glbbox density fine                     # current level; density and map count of each level
 ```
 
@@ -135,8 +154,9 @@ Permission `glbbox.admin` (default: OP). Aliases: `/gbox`, `/glb`.
 
 | Command | Description |
 |---|---|
-| `/glbbox create <name> [block\|air] [size:WxHxD\|size:N] [x4\|x9\|x16\|x25\|x36] [x y z [world]]` | Create a box (default: where you look; no size limit). `air` creates a hollow "hologram"; `x4`–`x36` are [upscale](#upscale-needs-the-resource-pack) |
-| `/glbbox density <name> [1-6\|x4\|x9\|x16\|x25\|x36]` | Show / change the quality level |
+| `/glbbox create <name> [block\|air] [size:WxHxD\|size:N] [x4\|x9\|x16\|x25] [x y z [world]]` | Create a box (default: where you look; no size limit). `air` creates a hollow "hologram"; `x4`–`x36` are [upscale](#upscale-needs-the-resource-pack) |
+| `/glbbox density <name> [x4\|x9\|x16\|x25]` | Show / change the quality level (x36 and above need the unlock) |
+| `/glbbox unlock [off]` | **Unlocks the x36-and-above modes** (`off` locks them again). While locked they are not offered in tab completion and typing one is an error |
 | `/glbbox opt [reset\|hide\|margin\|preshow\|toggles\|tiles\|minchange\|adapt\|gpuduty ...]` | Switch the optimisations for heavy upscaled boxes one at a time ([Performance tuning](#performance-tuning-glbbox-opt)) |
 | `/glbbox render [cpu\|gpu\|status]` | Switch the renderer, show its state |
 | `/glbbox resize <name> <w> <h> <d>` | Resize later (keeps horizontal centre and floor height, reuses maps, refits the model) |
@@ -146,7 +166,7 @@ Permission `glbbox.admin` (default: OP). Aliases: `/gbox`, `/glb`.
 | `/glbbox anim <name> list \| set <name\|n\|none> \| play \| pause \| stop \| speed <x> \| loop <true\|false> \| time <s>` | Animation control |
 | `/glbbox fit <name> <anim\|static\|none> [size\|auto]` | Model size (longest side in blocks); `auto` fits one pose to 95% of the box |
 | `/glbbox transform <name> scale <x> \| offset <x y z> \| rotate <yaw pitch roll> \| align <center\|ground> \| reset` | Fine placement |
-| `/glbbox quality <name> ss <1-4> \| dither <0-2> \| fps <1-60> \| background <#RRGGBB\|none> \| mindist <blocks\|off> \| reset` | Per-box quality |
+| `/glbbox quality <name> ss <1-4> \| dither <0-2> \| fps <1-240> \| background <#RRGGBB\|none> \| mindist <blocks\|off> \| reset` | Per-box quality |
 | `/glbbox ctltest [x y z [world]]` / `ctltest clear` | Upscale check: four frames in one block should read 2×2 |
 | `/glbbox info <name>` / `list` / `tp <name>` / `refresh <name>` / `reload` | Info, list, teleport, respawn frames, reload config and models |
 | `/glbbox stats <name>` | Diagnostics: update interval, job time, eye-estimate error, packets sent |
@@ -177,7 +197,7 @@ Upscaled boxes (x16 and above in particular) are heavy on both server and client
 | `/glbbox opt adapt on\|off` | `render.adaptive-rate` | off | **Slow updates down automatically** when the client lags (its end-of-tick packets get late). An alternative to a fixed `tiles` cap |
 | `/glbbox opt gpuduty <0-1\|off>` | `render.gpu-duty` | off | With the GPU backend, the **share of time our rendering may use the GPU**. For when the game and the renderer fight over it. 0.25 waits 4× the job time between jobs |
 
-Per-box quality is set with `/glbbox quality <box> ss <1-4> \| fps <1-60>` (on the GPU, `ss 1` cuts the GPU load to about a quarter).
+Per-box quality is set with `/glbbox quality <box> ss <1-4> \| fps <1-240>` (on the GPU, `ss 1` cuts the GPU load to about a quarter).
 
 ### Recommended settings
 
@@ -185,8 +205,8 @@ First, **change nothing and use x4–x16.** Then adjust to your setup:
 
 | Setting | Recommendation |
 |---|---|
-| **Mode (x4–x36)** | **x4–x16 are recommended.** x25 and x36 can be selected, but beyond that they need tuning with `opt` and are not stable. On the author's machine, x36 made client FPS drop a lot while moving and caused late updates and kicks. **Whether that is really a lack of hardware, or the larger number of maps (more than x16) making things more complicated and producing delays and glitches, the author does not know.** (Some costs, such as rebuilding map textures on the client, do grow with the number of maps; whether that amount is this PC's limit has not been verified.) |
-| **fps** (`/glbbox quality <box> fps`, or `render.fps`) | Default 30. Raise it (up to 60) for smoother animation and camera tracking; it costs more rendering and sending. Set it to what your machine can take. |
+| **Mode (x4–x441)** | **x4–x16 are recommended.** x25 can be selected. **x36 and above are locked and need `/glbbox unlock`.** Even when unlocked, they need tuning with `opt` and are not stable. On the author's machine, x36 made client FPS drop a lot while moving and caused late updates and kicks. **Whether that is really a lack of hardware, or the larger number of maps (more than x16) making things more complicated and producing delays and glitches, the author does not know.** (Some costs, such as rebuilding map textures on the client, do grow with the number of maps; whether that amount is this PC's limit has not been verified.) |
+| **fps** (`/glbbox quality <box> fps`, or `render.fps`) | Default 30. Raise it (up to 240) for smoother animation and camera tracking; it costs more rendering and sending. Set it to what your machine can take. |
 | **backend** (`/glbbox render gpu`) | **With a reasonably capable discrete graphics card, use `gpu`.** Rendering gets much faster. It can, however, send more updates than the client can apply (x25 and above); hold it back with `opt tiles` or `opt lag`. On integrated or old graphics cards, the CPU backend can be steadier. |
 | **hide** (`/glbbox opt hide on`) | **Recommended if the (client) CPU is weak.** It only hides frames nobody can see, so **the picture hardly changes** while fewer frames are drawn. |
 | **bundle** (`/glbbox opt bundle on`) | **It hardly changes the load.** Use it **only if synchronisation glitches bother you**, e.g. some tiles late or missing for a moment. What it does in extreme setups (x36 on the GPU, poor connections) has not been verified. If nothing bothers you, leave it off. |
@@ -223,7 +243,8 @@ First, **change nothing and use x4–x16.** Then adjust to your setup:
 | Key | Default | Meaning |
 |---|---|---|
 | `render.backend` | cpu | `cpu` or `gpu` (OpenCL); `/glbbox render` saves here |
-| `render.fps` | 30 | Max updates per second per box (1–60) |
+| `render.scheduler-ms` | 4 | How often a render job may start (ms, 1–10, needs a restart). The real update rate snaps to `1000 / (n × this)` (with 4 ms: 250, 125, 83, 62, 50 … per second). Smaller fits better when you raise fps above 60 |
+| `render.fps` | 30 | Max updates per second per box (1–240) |
 | `render.threads` | 0 | Worker threads; 0 = half of the cores (max 8) |
 | `render.view-distance` | 30 | Players farther than this get nothing |
 | `render.supersampling` | 2 | n×n samples per map pixel (1–4) |

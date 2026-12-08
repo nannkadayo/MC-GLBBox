@@ -112,9 +112,9 @@ public final class BoxData {
             d.sy = Math.max(1, size.get(1));
             d.sz = Math.max(1, size.get(2));
         }
-        // 1 = standard, 2 = x4, 3 = x9, 4 = x16, 5 = x25, 6 = x36 "hyper" upscale (k x k maps per block face); other values came from an abandoned experiment: use the next lower one
+        // 1 = standard, 2 = x4, 3 = x9, 4 = x16, 5 = x25, 6 = x36 "hyper", 7 = x49, 8 = x64, 9 = x81, 10 = x100, 11 = x121, 12 = x144, 13 = x169, 14 = x196, 15 = x225, 16 = x256, 17 = x289, 18 = x324, 19 = x361, 20 = x400, 21 = x441 upscale (k x k maps per block face); other values came from an abandoned experiment: use the next lower one
         int saved = Math.max(1, s.getInt("density", 1));
-        d.density = Math.min(saved, 6);
+        d.density = Math.min(saved, 21);
         d.mapIds = newIds(d.mapCount());
         d.material = s.getString("material", "GLASS");
         List<Integer> maps = s.getIntegerList("maps");

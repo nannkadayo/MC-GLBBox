@@ -43,9 +43,10 @@ vec4 calculateFinalColor(vec4 color) {
 }
 
 void main() {
-    // the 9 control texels at the top-left of a controlled map are data, not picture: show the row below instead
+    // the 9 control texels (12 with the extended header) at the top-left of a controlled map are data, not picture:
+    // show the row below instead
     vec2 uv = texCoord0;
-    if (ctlFlag > 0.5 && uv.y < 1.0 / 128.0 && uv.x < 9.0 / 128.0) {
+    if (ctlFlag > 0.5 && uv.y < 1.0 / 128.0 && uv.x < (ctlFlag > 1.5 ? 12.0 : 9.0) / 128.0) {
         uv.y += 1.0 / 128.0;
     }
 

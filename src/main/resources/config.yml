@@ -7,9 +7,17 @@ render:
   # Switch while running with "/glbbox render gpu" / "/glbbox render cpu" (not saved). If the GPU cannot be used
   # (or fails while rendering) the plugin logs it and goes back to the CPU by itself.
   backend: cpu
-  # Maximum animation/projection updates per second (1-60). Above 20 the viewer's eye is extrapolated between
+  # Maximum animation/projection updates per second (1-240). Above 20 the viewer's eye is extrapolated between
   # the 20 Hz position updates, which removes most of the jitter while moving (costs CPU and bandwidth).
+  # The client applies a map at most once per frame and can rebuild only so many map textures per second, so more than
+  # the client's FPS (or than it can take: see opt tiles / opt lag) buys nothing and only costs.
   fps: 30
+  # x36 and above (x36 ... x441) are locked: they cannot be chosen (and are not listed) until "/glbbox unlock" is run
+  # (saved here). They are not stable: low client FPS, late updates, disconnects. Boxes that already use one keep working.
+  unlock-extreme: false
+  # Period of the render scheduler in ms (1-10; needs a restart). A render job can only start on a tick of it, so the
+  # real update rate is 1000 / (n * scheduler-ms): with 4 ms: 250, 125, 83, 62, 50 ... per second.
+  scheduler-ms: 4
   # Players closer than this to a box (in blocks) get their own projection.
   # Item frames are only tracked by clients within the server's entity-tracking range (default 32 for "misc").
   view-distance: 30

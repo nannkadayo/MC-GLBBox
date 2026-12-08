@@ -122,7 +122,10 @@ public final class BoxManager {
     public int densityForLevel(int level) {
         int k = plugin.cfg().densityOf(level);
         if (k < 1) {
-            throw new IllegalArgumentException("画質レベルは 1(標準)か 2(x4アップスケール)で指定してください");
+            throw new IllegalArgumentException("画質レベルが不正です。/glbbox density <箱> で、選べるレベルを確認してください");
+        }
+        if (plugin.cfg().isLocked(k)) {
+            throw new IllegalArgumentException("このモードは、ロックされています。x36 以上は、ふだんは動作が安定しません。使うには /glbbox unlock を実行してください");
         }
         return k;
     }

@@ -1,6 +1,6 @@
 # Upscale resource pack `glbbox_mapctl` – manual
 
-GLBBox's **upscale modes** (x4 / x9 / x16 / x25 / x36) need this resource pack on every client that looks at such a box.
+GLBBox's **upscale modes** (x4 / x9 / x16 / x25 / x36 / x49 / x64 / x81 / x100 / x121 / x144 / x169 / x196 / x225 / x256 / x289 / x324 / x361 / x400 / x441) need this resource pack on every client that looks at such a box.
 It is **not a mod**: just two shader files in an ordinary resource pack.
 
 [日本語](RESOURCEPACK.md) · [README](../README.en.md) · [How it works (Japanese)](HOW_IT_WORKS.md#14-アップスケールとリソースパック)
@@ -23,7 +23,7 @@ It is **not a mod**: just two shader files in an ordinary resource pack.
 | Box mode | Resource pack |
 |---|---|
 | Standard (lv1: one map per block face, 128 px) | **not needed** |
-| Upscale (x4 / x9 / x16 / x25 / x36) | **needed** (every viewer) |
+| Upscale (x4 / x9 / x16 / x25 / x36 / x49 / x64 / x81 / x100 / x121 / x144 / x169 / x196 / x225 / x256 / x289 / x324 / x361 / x400 / x441) | **needed** (every viewer) |
 
 A vanilla map is always drawn one block wide; it cannot be made smaller. An upscaled box covers each block face with
 **2×2 to 6×6 maps**. The pack's vertex shader shrinks and re-places the map quads. **Without the pack the maps of a block overlap at full size** and the picture is garbled.
@@ -91,17 +91,34 @@ Clean up with `/glbbox ctltest clear`. Then try a real box:
 | x9 | lv5 | 3×3 | 384 px/block | 486 | 486 |
 | x16 | lv3 | 4×4 | 512 px/block | 864 | 864 |
 | x25 | lv6 | 5×5 | 640 px/block | 1,350 | 1,350 |
-| x36 (hyper) | lv4 | 6×6 | 768 px/block | 1,944 | 1,944 |
+| x36 (hyper) 🔒 | lv4 | 6×6 | 768 px/block | 1,944 | 1,944 |
+| x49 🔒 | lv7 | 7×7 | 896 px/block | 2,646 | 2,646 |
+| x64 🔒 | lv8 | 8×8 | 1,024 px/block | 3,456 | 3,456 |
+| x81 🔒 | lv9 | 9×9 | 1,152 px/block | 4,374 | 4,374 |
+| x100 🔒 | lv10 | 10×10 | 1,280 px/block | 5,400 | 5,400 |
+| x121 🔒 | lv11 | 11×11 | 1,408 px/block | 6,534 | 6,534 |
+| x144 🔒 | lv12 | 12×12 | 1,536 px/block | 7,776 | 7,776 |
+| x169 🔒 | lv13 | 13×13 | 1,664 px/block | 9,126 | 9,126 |
+| x196 🔒 | lv14 | 14×14 | 1,792 px/block | 10,584 | 10,584 |
+| x225 🔒 | lv15 | 15×15 | 1,920 px/block | 12,150 | 12,150 |
+| x256 🔒 | lv16 | 16×16 | 2,048 px/block | 13,824 | 13,824 |
+| x289 🔒 | lv17 | 17×17 | 2,176 px/block | 15,606 | 15,606 |
+| x324 🔒 | lv18 | 18×18 | 2,304 px/block | 17,496 | 17,496 |
+| x361 🔒 | lv19 | 19×19 | 2,432 px/block | 19,494 | 19,494 |
+| x400 🔒 | lv20 | 20×20 | 2,560 px/block | 21,600 | 21,600 |
+| x441 🔒 | lv21 | 21×21 | 2,688 px/block | 23,814 | 23,814 |
 
 - One map = one item frame, so the numbers are also frame counts.
 - `/glbbox density <box>` lists the options for your box size.
 - The level numbers keep the old `lv:2`–`lv:4` meanings (x4 / x36 / x16) for compatibility. Prefer the names (`x16`, …).
-- Bigger modes cost more on both server and client. x25 and x36 are experimental.
+- 🔒 **x36 and above are locked by default** (not even offered in tab completion). An OP runs `/glbbox unlock` to use them; `/glbbox unlock off` locks them again.
+- Bigger modes cost more on both server and client. x25 and above are experimental.
+- **x49 and above (x49, x64, x81, x100, x121, x144, x169, x196, x225, x256, x289, x324, x361, x400, x441) have not been run in the game.** Only the placement and the shader's re-placement maths (tests and simulation) are checked. A 3×3×3 box has 2,646–23,814 frames, heavier than x36 on both server and client.
 
 ## 6. Creating and switching boxes
 
 ```
-/glbbox create <name> [block|air] [size:WxHxD] x4|x9|x16|x25|x36 [x y z [world]]
+/glbbox create <name> [block|air] [size:WxHxD] x4|x9|x16|x25|x36|x49|x64|x81|x100|x121|x144|x169|x196|x225|x256|x289|x324|x361|x400|x441 [x y z [world]]
 /glbbox density <name> x16        # switch later (all frames are re-created)
 /glbbox density <name>            # current level, and density/map count of every level
 ```
