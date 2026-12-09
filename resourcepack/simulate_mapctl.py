@@ -65,15 +65,15 @@ def nibble_of(c):
     return -1
 def parallax_shift(block_centre, disp, texels, cam_off, at):
     """Port of parallaxShift() in text.vsh: None = no (valid) extension."""
-    if len(texels) < at + 9: return None
+    if len(texels) < at + 11: return None
     e = []
     sm = 0
-    for k in range(9):
+    for k in range(11):
         v = nibble_of(texels[at + k])
         if v < 0: return None
         e.append(v)
-        if k < 8: sm ^= v
-    if e[0] != 3 or e[8] != sm: return None
+        if k < 10: sm ^= v
+    if e[0] != 3 or e[10] != sm: return None
     depth = e[7] * 0.25
     if depth <= 0: return None
     eye0 = [(e[1] * 16 + e[2]) / 256.0, (e[3] * 16 + e[4]) / 256.0, (e[5] * 16 + e[6]) / 256.0]
@@ -87,7 +87,7 @@ def parallax_shift(block_centre, disp, texels, cam_off, at):
     def smooth(x):
         t = min(max((x - 0.3) / 0.15, 0.0), 1.0)
         return t * t * (3.0 - 2.0 * t)
-    du *= 1.0 - smooth(abs(du)); dv *= 1.0 - smooth(abs(dv))
+    du *= (1.0 - smooth(abs(du))) * (e[8] / 15.0); dv *= (1.0 - smooth(abs(dv))) * (e[9] / 15.0)
     sh = [(du * U[disp][i] + dv * V[disp][i]) * k for i in range(3)]
     ln = math.sqrt(sum(x * x for x in sh))
     if ln > 0.35: sh = [x * 0.35 / ln for x in sh]
@@ -123,7 +123,7 @@ def shader_offset(pos, color, uv, cam_off, texels):
     if sh is not None: off = [off[i] + sh[i] for i in range(3)]
     return off
 
-def control_texels(disp, cells, gi, gj, span=0, corrupt=False, eye=None, depth=0):
+def control_texels(disp, cells, gi, gj, span=0, corrupt=False, eye=None, depth=0, wu=15, wv=15):
     ext = cells > 15 or gi > 15 or gj > 15 or span > 15
     nib = [10, 5, 12, disp, 0 if ext else cells, gi & 15, gj & 15, span & 15]
     s = 0
@@ -137,7 +137,7 @@ def control_texels(disp, cells, gi, gj, span=0, corrupt=False, eye=None, depth=0
         for a in range(3):
             q = int(round((eye[a] - math.floor(eye[a])) * 256.0)) & 255
             pe += [q >> 4, q & 15]
-        pe.append(depth)
+        pe += [depth, wu, wv]
         x = 0
         for v in pe: x ^= v
         nib += pe + [x]
@@ -272,6 +272,23 @@ for far in (0.45, 0.5, 0.55, 0.6, 0.9, 1.3, 1.5, 2.7):
         elif abs(wrapped) < 0.3 and abs(wrapped) > 0.05:
             assert max(abs(aa[i] - bb[i]) for i in range(3)) > 1e-4, ("no correction where one is due", far)
 print("extension: ambiguous (half a block or more) camera movement: no correction")
+# the weights switch off the sliding along one face axis (the neighbouring face is visible there): no gap opens across that edge
+cam_w = [10.5 + 0.2, 64.5 + 0.2, -20.5]; co_w = [f32(math.floor(c) - c) for c in cam_w]
+rel_w = [f32(4.0 - cam_w[0]), f32(3.0 - cam_w[1]), f32(8.0 + MAP_PLANE - cam_w[2])]
+for cells in (2, 18):
+    base_w = shader_offset(rel_w, (1,1,1,1), (0.0, 1.0), co_w, control_texels(0, cells, 1, 1, 1))
+    def moved(wu, wv):
+        o = shader_offset(rel_w, (1,1,1,1), (0.0, 1.0), co_w, control_texels(0, cells, 1, 1, 1, eye=[0.5, 0.5, 0.5], depth=6, wu=wu, wv=wv))
+        return [o[i] - base_w[i] for i in range(3)]
+    full, noU, noV, none_ = moved(15, 15), moved(0, 15), moved(15, 0), moved(0, 0)
+    # display facing 0 (north): right axis = -x, down axis = -y
+    assert abs(full[0]) > 1e-3 and abs(full[1]) > 1e-3
+    assert abs(noU[0]) < 1e-9 and abs(noU[1] - full[1]) < 1e-9, ("weight U", noU, full)
+    assert abs(noV[1]) < 1e-9 and abs(noV[0] - full[0]) < 1e-9, ("weight V", noV, full)
+    assert max(abs(x) for x in none_) < 1e-9
+    half = moved(8, 15)
+    assert abs(half[0] - full[0] * 8 / 15) < 1e-9
+print("extension: per-axis weights scale / switch off the sliding")
 print("extension: no shift when the camera is where the picture was drawn; bad checksum / depth 0: ignored")
 
 # untouched: bad magic, bad checksum, ordinary colours, wrong UV, off-lattice positions

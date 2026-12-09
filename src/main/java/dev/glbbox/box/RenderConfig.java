@@ -38,6 +38,16 @@ public final class RenderConfig {
      */
     public volatile double parallax = 0.0;
     /**
+     * Corners and edges: when the eye is outside the box along an axis (the neighbouring face is visible there), the parallax sliding
+     * along that axis would open a gap at the shared edge. With this on it is scaled down: to {@link #parallaxEdgeMin} of its size once
+     * the eye is {@link #parallaxEdgeFade} blocks outside, smoothly in between.
+     */
+    public volatile boolean parallaxEdge = true;
+    /** Share of the sliding kept when the eye is well outside the box along an axis (0 = none, 1 = no reduction at all). */
+    public volatile double parallaxEdgeMin = 0.0;
+    /** Blocks outside the box over which the sliding fades from full to {@link #parallaxEdgeMin}. */
+    public volatile double parallaxEdgeFade = 0.5;
+    /**
      * Send all the maps of one render job to a viewer as one bundle packet: the client applies them in one go, so a frame never
      * shows some tiles of a job updated and the rest not (tearing: "a part is missing / late for a moment").
      */
@@ -137,6 +147,9 @@ public final class RenderConfig {
             r.lodEnabled = rs.getBoolean("lod", false);
             r.lodStep = Math.max(0.3, rs.getDouble("lod-step", 1.5));
             r.parallax = Math.max(0.0, Math.min(3.0, rs.getDouble("parallax", 0.0)));
+            r.parallaxEdge = rs.getBoolean("parallax-edge", true);
+            r.parallaxEdgeMin = Math.max(0.0, Math.min(1.0, rs.getDouble("parallax-edge-min", 0.0)));
+            r.parallaxEdgeFade = Math.max(0.05, Math.min(5.0, rs.getDouble("parallax-edge-fade", 0.5)));
             r.bundleUpdates = rs.getBoolean("bundle-updates", false);
             r.clientLagLimit = Math.max(0.0, rs.getDouble("client-lag-limit", 0.0));
             r.maxInflightKb = Math.max(0, rs.getInt("max-inflight-kb", 4096));

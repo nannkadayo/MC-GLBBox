@@ -29,9 +29,9 @@ import java.util.stream.Collectors;
 /** /glbbox ... : create boxes, assign GLB models, control playback and quality. */
 public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
     private static final List<String> SUBS = List.of("help", "create", "remove", "list", "info", "models", "model", "anim",
-            "fit", "transform", "quality", "debug", "refresh", "tp", "reload", "stats", "snapshot", "predict", "resize", "ground", "density", "render", "opt", "profile", "frametest", "ctltest");
+            "fit", "transform", "quality", "debug", "refresh", "tp", "reload", "stats", "snapshot", "predict", "resize", "ground", "density", "dynamic", "render", "opt", "profile", "frametest", "ctltest");
     private static final List<String> NEEDS_BOX = List.of("remove", "info", "model", "anim", "fit", "transform", "quality",
-            "debug", "refresh", "tp", "stats", "snapshot", "resize", "ground", "density");
+            "debug", "refresh", "tp", "stats", "snapshot", "resize", "ground", "density", "dynamic");
     private static final List<String> CUBE_MATERIALS = List.of("glass", "air", "black_stained_glass", "tinted_glass",
             "light_gray_stained_glass", "black_concrete", "white_concrete", "stone", "barrier");
 
@@ -52,6 +52,8 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
         head(s, "=== GLBBox ===");
         String[] lines = {
                 "/glbbox create <名前> [ブロック|air] [size:幅x高x奥|size:N] [x4|x9|x16|x25|lv:N] [x y z [ワールド]]  箱と額縁を作成(既定3x3x3、上限なし、x4/x9/x16/x25=アップスケール、視線の先に設置)",
+                "/glbbox create <名前> [ブロック|air] dynamic x9 x36 [dist:ブロック] [size:N]   近づくと x36、離れると x9 に、プレイヤーごとに自動で切り替える箱を作成(2 つの画質は、割り切れる組み合わせ)",
+                "/glbbox dynamic <名前> [x9|off|dist <ブロック>|dist auto]   既存の箱の dynamic を、設定 / 解除。dist は、遠くの画質に切り替える距離(箱の表面から)",
                 "/glbbox resize <名前> <幅> <高さ> <奥行>   箱の大きさを後から変更 (1つだけ指定すると立方体)",
                 "/glbbox density <名前> [x4|x9|x16|x25] 画質レベルを表示/変更 (1=標準、2=x4: 1ブロックを 2x2 枚、3=x16: 4x4 枚、5=x9: 3x3 枚、6=x25: 5x5 枚。要リソースパック glbbox_mapctl)",
                 "/glbbox ground <名前> [補正]            足を床に接地 (補正: +で浮かす / -で沈める、ブロック単位)",
@@ -130,6 +132,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                         case "tp" -> tp(s, b);
                         case "resize" -> resize(s, b, a);
                         case "density" -> density(s, b, a);
+                        case "dynamic" -> dynamic(s, b, a);
                         case "ground" -> ground(s, b, a);
                         case "snapshot" -> snapshot(s, b, a);
                         default -> help(s);
@@ -153,6 +156,9 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
         String material = "glass";
         int sx = 3, sy = 3, sz = 3;
         int level = 1;
+        boolean dynamic = false;
+        double dynDist = 0;
+        List<Integer> levels = new ArrayList<>();
         int pos = 2;
         while (a.length > pos && !isInt(a[pos])) {
             String t = a[pos++];
@@ -160,51 +166,26 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
             if (tl.startsWith("size:")) {
                 int[] dims = parseSize(t.substring(5));
                 sx = dims[0]; sy = dims[1]; sz = dims[2];
-            } else if (tl.equals("x4")) {
-                level = 2;
-            } else if (tl.equals("x16")) {
-                level = 3;
-            } else if (tl.equals("x36") || tl.equals("hyper")) {
-                level = 4;
-            } else if (tl.equals("x9")) {
-                level = 5;
-            } else if (tl.equals("x25")) {
-                level = 6;
-            } else if (tl.equals("x49")) {
-                level = 7;
-            } else if (tl.equals("x64")) {
-                level = 8;
-            } else if (tl.equals("x81")) {
-                level = 9;
-            } else if (tl.equals("x100")) {
-                level = 10;
-            } else if (tl.equals("x121")) {
-                level = 11;
-            } else if (tl.equals("x144")) {
-                level = 12;
-            } else if (tl.equals("x169")) {
-                level = 13;
-            } else if (tl.equals("x196")) {
-                level = 14;
-            } else if (tl.equals("x225")) {
-                level = 15;
-            } else if (tl.equals("x256")) {
-                level = 16;
-            } else if (tl.equals("x289")) {
-                level = 17;
-            } else if (tl.equals("x324")) {
-                level = 18;
-            } else if (tl.equals("x361")) {
-                level = 19;
-            } else if (tl.equals("x400")) {
-                level = 20;
-            } else if (tl.equals("x441")) {
-                level = 21;
-            } else if (tl.startsWith("lv:") || tl.startsWith("density:")) {
-                level = Integer.parseInt(t.substring(t.indexOf(':') + 1));
+            } else if (tl.equals("dynamic") || tl.equals("dyn")) {
+                dynamic = true;
+            } else if (tl.startsWith("dist:") || tl.startsWith("distance:")) {
+                dynDist = Double.parseDouble(t.substring(t.indexOf(':') + 1));
+                if (dynDist <= 0) throw new IllegalArgumentException("dist: は 0 より大きい値(ブロック)にしてください");
+            } else if (levelToken(tl) > 0) {
+                level = levelToken(tl);
+                levels.add(level);
             } else {
                 material = t;
             }
+        }
+        int dynMin = 0;
+        if (dynDist > 0 && !dynamic) throw new IllegalArgumentException("dist: は dynamic と一緒に使います。例: dynamic x9 x36 dist:5");
+        if (dynamic) {
+            if (levels.size() != 2) throw new IllegalArgumentException("dynamic には、画質を 2 つ指定してください。例: /glbbox create <名前> dynamic x9 x36");
+            int k1 = plugin.boxes().densityForLevel(levels.get(0)), k2 = plugin.boxes().densityForLevel(levels.get(1));
+            dynMin = Math.min(k1, k2);
+            level = plugin.cfg().levelOf(Math.max(k1, k2));
+            dev.glbbox.box.BoxManager.checkDynamic(Math.max(k1, k2), dynMin);
         }
         World w;
         int ix, iy, iz;
@@ -240,9 +221,61 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
         } else {
             throw new IllegalArgumentException("コンソールからは座標とワールドを指定してください: create <名前> [ブロック] <x> <y> <z> <ワールド>");
         }
-        BoxRuntime b = plugin.boxes().create(name, w, ix, iy, iz, sx, sy, sz, material, level);
-        ok(s, "箱 '" + name + "' を作成しました (" + sx + "x" + sy + "x" + sz + " / lv" + level + " / " + ix + "," + iy + "," + iz + " / " + w.getName() + ")。");
+        BoxRuntime b = plugin.boxes().create(name, w, ix, iy, iz, sx, sy, sz, material, level, dynMin);
+        ok(s, "箱 '" + name + "' を作成しました (" + sx + "x" + sy + "x" + sz + " / lv" + level + (dynMin > 0 ? " / dynamic x" + dynMin * dynMin + "〜x" + b.data.density * b.data.density : "") + " / " + ix + "," + iy + "," + iz + " / " + w.getName() + ")。");
+        if (dynMin > 0) {
+            if (dynDist > 0) plugin.boxes().setDynamicDistance(b, dynDist);
+            info(s, "dynamic: 近づくと x" + b.data.density * b.data.density + "、離れると x" + dynMin * dynMin + " まで、プレイヤーごとに自動で切り替えます。箱の表面から " + String.format("%.1f", b.dynamicDistance()) + " ブロック以上で、x" + dynMin * dynMin + " になります(変更: /glbbox dynamic " + name + " dist <ブロック>)。");
+            if (!plugin.cfg().hideEmptyFrames) err(s, "注意: render.hide-empty-frames が OFF のため、dynamic は働きません。/glbbox opt hide on で有効にしてください。");
+        }
         info(s, "モデルの割り当て: /glbbox model " + name + " sample_cube.glb");
+    }
+
+    private static final String[] LEVEL_TOKENS = {null, null, "x4", "x16", "x36", "x9", "x25", "x49", "x64", "x81", "x100", "x121", "x144",
+            "x169", "x196", "x225", "x256", "x289", "x324", "x361", "x400", "x441"};
+
+    /** The quality level a command word stands for (x9, x36, hyper, lv:N ...), or 0 if it is not one. */
+    private static int levelToken(String tl) {
+        if (tl.equals("hyper")) return 4;
+        for (int i = 2; i < LEVEL_TOKENS.length; i++) if (LEVEL_TOKENS[i].equals(tl)) return i;
+        if (tl.startsWith("lv:") || tl.startsWith("density:")) return Integer.parseInt(tl.substring(tl.indexOf(':') + 1));
+        return 0;
+    }
+
+    /** /glbbox dynamic <box> [x9|off]: the box looks like its own quality up close and like the given one from afar. */
+    private void dynamic(CommandSender s, BoxRuntime b, String[] a) {
+        BoxData d = b.data;
+        if (a.length < 3) {
+            info(s, b.dynamicMaxSpan() > 1
+                    ? "dynamic: ON  近く x" + d.density * d.density + " 〜 遠く x" + d.dynamicMin * d.dynamicMin + "  箱の表面から " + String.format("%.1f", b.dynamicDistance()) + " ブロック以上で遠くの画質"
+                    + (d.dynamicDist > 0 ? "" : "(設定なし: opt lodstep から計算。dist <ブロック> で指定)")
+                    : "dynamic: OFF  (使い方: /glbbox dynamic " + d.name + " <遠くの画質 例 x9>|off。近くの画質は、いまの x" + d.density * d.density + ")");
+            return;
+        }
+        String arg = a[2].toLowerCase(Locale.ROOT);
+        if (arg.equals("dist") || arg.equals("distance")) {
+            if (a.length < 4) {
+                info(s, "使い方: /glbbox dynamic " + d.name + " dist <ブロック>|auto(auto = opt lodstep から計算)");
+                return;
+            }
+            double blocks = a[3].equalsIgnoreCase("auto") ? 0 : Double.parseDouble(a[3]);
+            if (blocks < 0 || a[3].equalsIgnoreCase("0")) blocks = 0;
+            plugin.boxes().setDynamicDistance(b, blocks);
+            if (b.dynamicMaxSpan() <= 1) info(s, "この箱は、まだ dynamic ではありません。/glbbox dynamic " + d.name + " x9 で設定してください(距離は保存しました)。");
+            else ok(s, "箱 '" + d.name + "': 箱の表面から " + String.format("%.1f", b.dynamicDistance()) + " ブロック以上で、遠くの画質 x" + d.dynamicMin * d.dynamicMin + " にします。");
+            return;
+        }
+        if (arg.equals("off")) {
+            plugin.boxes().setDynamic(b, 0);
+            ok(s, "箱 '" + d.name + "' の dynamic を切りました。");
+            return;
+        }
+        int lv = levelToken(arg);
+        if (lv < 1) throw new IllegalArgumentException("画質は x9 のように指定してください(off で切る)");
+        int far = plugin.cfg().densityOf(lv);
+        plugin.boxes().setDynamic(b, far);
+        ok(s, "箱 '" + d.name + "' を dynamic にしました: 近く x" + d.density * d.density + " 〜 遠く x" + far * far + "。");
+        if (!plugin.cfg().hideEmptyFrames) err(s, "注意: render.hide-empty-frames が OFF のため、dynamic は働きません。/glbbox opt hide on で有効にしてください。");
     }
 
     private static boolean isInt(String x) {
@@ -625,6 +658,21 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     saveOpt("render.client-lag-limit", ms);
                     ok(s, "クライアントの遅れの上限: " + (ms <= 0 ? "OFF" : ms + " ms(これを超えたら、追いつくまで更新を止める)"));
                 }
+                case "edge" -> {
+                    c.parallaxEdge = a[2].equalsIgnoreCase("on") || a[2].equalsIgnoreCase("true");
+                    saveOpt("render.parallax-edge", c.parallaxEdge);
+                    ok(s, "角や境目での、視差補正の弱め(隣の面が見える方向のずれを減らして、継ぎ目の隙間を防ぐ): " + (c.parallaxEdge ? "ON" : "OFF(隙間が開くことがある)"));
+                }
+                case "edgemin" -> {
+                    c.parallaxEdgeMin = Math.max(0.0, Math.min(1.0, Double.parseDouble(a[2])));
+                    saveOpt("render.parallax-edge-min", c.parallaxEdgeMin);
+                    ok(s, "角や境目で、弱めたあとに残す補正の割合: " + c.parallaxEdgeMin + "(0 = 完全に切る、1 = 弱めない)");
+                }
+                case "edgefade" -> {
+                    c.parallaxEdgeFade = Math.max(0.05, Math.min(5.0, Double.parseDouble(a[2])));
+                    saveOpt("render.parallax-edge-fade", c.parallaxEdgeFade);
+                    ok(s, "箱の外へ、何ブロック出たら、残す割合まで弱めるか: " + c.parallaxEdgeFade + " ブロック");
+                }
                 case "parallax" -> {
                     c.parallax = a[2].equalsIgnoreCase("off") ? 0.0 : a[2].equalsIgnoreCase("on") ? 1.0 : Math.max(0.0, Math.min(3.0, Double.parseDouble(a[2])));
                     saveOpt("render.parallax", c.parallax);
@@ -665,7 +713,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     c.hideByItem = false; saveOpt("render.hide-mode", "entity");
                     c.lodEnabled = false; saveOpt("render.lod", false);
                     c.lodStep = 1.5; saveOpt("render.lod-step", 1.5);
-                    c.hideEmptyFrames = false; c.hideMargin = 3; c.hidePreshow = 0.75; c.toggleBudget = 300; c.tileBudget = 0; c.bundleUpdates = false; c.parallax = 0.0; saveOpt("render.parallax", 0.0); c.clientLagLimit = 0.0; c.maxInflightKb = 4096;
+                    c.hideEmptyFrames = false; c.hideMargin = 3; c.hidePreshow = 0.75; c.toggleBudget = 300; c.tileBudget = 0; c.bundleUpdates = false; c.parallax = 0.0; saveOpt("render.parallax", 0.0); c.parallaxEdge = true; c.parallaxEdgeMin = 0.0; c.parallaxEdgeFade = 0.5; saveOpt("render.parallax-edge", true); saveOpt("render.parallax-edge-min", 0.0); saveOpt("render.parallax-edge-fade", 0.5); c.clientLagLimit = 0.0; c.maxInflightKb = 4096;
                     saveOpt("render.max-inflight-kb", 4096);
                     saveOpt("render.bundle-updates", false);
                     saveOpt("render.client-lag-limit", 0.0);
@@ -684,6 +732,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     info(s, " bundle    : " + (c.bundleUpdates ? "ON" : "OFF") + "   1回の更新ぶんの地図を、クライアントが一度に適用する(一部だけ遅れて欠けるのを防ぐ)   (opt bundle on|off)");
                     info(s, " inflight  : " + (c.maxInflightKb <= 0 ? "OFF" : c.maxInflightKb + " KB") + "   送信待ちの地図データがこれを超えたら、流れるまで更新を止める(送りすぎで切断されるのを防ぐ)   (opt inflight <KB|off>)");
                     info(s, " lag       : " + (c.clientLagLimit <= 0 ? "OFF" : c.clientLagLimit + " ms") + "   クライアントがこれ以上遅れたら、追いつくまで更新を止める(遅れてから超高速で追いつくのを防ぐ)   (opt lag <ms|off>)");
+                    info(s, " edge      : " + (c.parallaxEdge ? "ON  (残す割合 " + c.parallaxEdgeMin + "、" + c.parallaxEdgeFade + " ブロックで)" : "OFF") + "   角や境目で、隣の面が見える方向の視差補正を弱めて、継ぎ目の隙間を防ぐ   (opt edge on|off, opt edgemin <0-1>, opt edgefade <ブロック>)");
                     info(s, " parallax  : " + (c.parallax <= 0 ? "OFF" : "ON  (奥行きの係数 " + c.parallax + ")") + "   更新の間も、地図をクライアントで実際のカメラへ寄せる(追従の揺れを減らす)。パックの更新が必要   (opt parallax on|off|<0-3>)");
                     info(s, " hidemode  : " + (c.hideByItem ? "item" : "entity") + "   額縁の隠し方(item = 空アイテムを送る。再表示が軽い)   (opt hidemode item|entity)");
                     info(s, " margin    : " + c.hideMargin + "   絵のある所の周り何タイルの額縁を残すか   (opt margin <0-8>)");
@@ -1020,9 +1069,9 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
         String sub = a[0].toLowerCase(Locale.ROOT);
         if (a.length == 2 && NEEDS_BOX.contains(sub)) return filter(plugin.boxes().names(), a[1]);
         if (a.length == 2 && sub.equals("render")) return filter(List.of("cpu", "gpu", "status", "budget"), a[1]);
-        if (a.length == 2 && sub.equals("opt")) return filter(List.of("status", "hide", "lod", "lodstep", "parallax", "bundle", "inflight", "lag", "hidemode", "margin", "preshow", "toggles", "tiles", "gpuduty", "adapt", "minchange", "reset"), a[1]);
+        if (a.length == 2 && sub.equals("opt")) return filter(List.of("status", "hide", "lod", "lodstep", "parallax", "edge", "edgemin", "edgefade", "bundle", "inflight", "lag", "hidemode", "margin", "preshow", "toggles", "tiles", "gpuduty", "adapt", "minchange", "reset"), a[1]);
         if (a.length == 3 && sub.equals("opt") && a[1].equalsIgnoreCase("hidemode")) return filter(List.of("item", "entity"), a[2]);
-        if (a.length == 3 && sub.equals("opt") && (a[1].equalsIgnoreCase("hide") || a[1].equalsIgnoreCase("adapt") || a[1].equalsIgnoreCase("lod") || a[1].equalsIgnoreCase("parallax") || a[1].equalsIgnoreCase("bundle"))) return filter(List.of("on", "off"), a[2]);
+        if (a.length == 3 && sub.equals("opt") && (a[1].equalsIgnoreCase("hide") || a[1].equalsIgnoreCase("adapt") || a[1].equalsIgnoreCase("lod") || a[1].equalsIgnoreCase("parallax") || a[1].equalsIgnoreCase("edge") || a[1].equalsIgnoreCase("bundle"))) return filter(List.of("on", "off"), a[2]);
         if (sub.equals("create") && a.length >= 3) {
             List<String> l = new ArrayList<>(CUBE_MATERIALS);
             l.add("size:");
@@ -1030,6 +1079,8 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
             l.add("x16");
             l.add("x9");
             l.add("x25");
+            l.add("dynamic");
+            l.add("dist:");
             if (plugin.cfg().extremeUnlocked) l.addAll(List.of("x36", "x49", "x64", "x81", "x100", "x121", "x144", "x169", "x196", "x225", "x256", "x289", "x324", "x361", "x400", "x441"));
             for (int i = 1; i <= dev.glbbox.box.RenderConfig.MAX_LEVEL; i++) if (!plugin.cfg().isLocked(plugin.cfg().densityOf(i))) l.add("lv:" + i);
             return filter(l, a[a.length - 1]);
@@ -1046,6 +1097,10 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                 case "transform": return filter(List.of("scale", "offset", "rotate", "align", "reset"), a[2]);
                 case "quality": return filter(List.of("ss", "dither", "fps", "background", "mindist", "reset"), a[2]);
                 case "debug": return filter(List.of("on", "off"), a[2]);
+                case "dynamic": {
+                    List<String> l = new ArrayList<>(List.of("off", "dist", "x4", "x9", "x16", "x25"));
+                    return filter(l, a[2]);
+                }
                 case "density": {
                     List<String> l = new ArrayList<>();
                     for (int i = 1; i <= dev.glbbox.box.RenderConfig.MAX_LEVEL; i++) if (!plugin.cfg().isLocked(plugin.cfg().densityOf(i))) l.add(Integer.toString(i));
@@ -1065,6 +1120,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                 }
                 if (op.equals("loop")) return filter(List.of("true", "false"), a[3]);
             }
+            if (sub.equals("dynamic") && op.equals("dist")) return filter(List.of("auto", "3", "5", "8", "12"), a[3]);
             if (sub.equals("transform") && op.equals("align")) return filter(List.of("center", "ground"), a[3]);
             if (sub.equals("quality") && op.equals("background")) return filter(List.of("none", "#000000", "#101018"), a[3]);
             if (sub.equals("quality") && op.equals("mindist")) return filter(List.of("off", "1", "1.5", "2", "3"), a[3]);

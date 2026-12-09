@@ -52,6 +52,13 @@ public final class BoxData {
     /** Debug: render for a virtual eye never closer than this to a face plane (blocks); 0 = off. See FaceView.setup. */
     public double minEyeDist = 0;
     public boolean debug = false;
+    /**
+     * Dynamic quality: 0 = off. Otherwise the density (maps per block side) a viewer far from the box gets; {@link #density}
+     * is what a close viewer gets. Must divide density (x36 = 6 with x9 = 3: far viewers get maps that each cover 2 x 2 cells).
+     */
+    public int dynamicMin = 0;
+    /** Dynamic quality: blocks from the box surface beyond which a viewer gets the far (coarsest) quality; 0 = from render.lod-step. */
+    public double dynamicDist = 0;
 
     public static int[] newIds(int n) {
         int[] a = new int[n];
@@ -91,6 +98,8 @@ public final class BoxData {
         s.set("background", background);
         s.set("min-eye-distance", minEyeDist);
         s.set("debug", debug);
+        s.set("dynamic-min", dynamicMin);
+        s.set("dynamic-distance", dynamicDist);
     }
 
     public static BoxData load(String name, ConfigurationSection s) {
@@ -137,6 +146,8 @@ public final class BoxData {
         d.dither = s.getDouble("dither", 1.0);
         d.fps = s.getInt("fps", 0);
         d.background = s.getInt("background", -1);
+        d.dynamicMin = Math.max(0, s.getInt("dynamic-min", 0));
+        d.dynamicDist = Math.max(0.0, s.getDouble("dynamic-distance", 0.0));
         d.minEyeDist = Math.max(0, s.getDouble("min-eye-distance", 0));
         d.debug = s.getBoolean("debug", false);
         return d;

@@ -88,12 +88,20 @@ lighting:
 # updates stops sending its end-of-tick packets; the plugin watches those and backs off. /glbbox opt adapt on|off
 # render.gpu-duty (default 0 = off): with the GPU backend, at most this share (0-1) of the time is spent on our rendering, so the game can use the GPU
 # for the rest. Try 0.25. /glbbox opt gpuduty <0-1|off>
+# Dynamic quality is a per-box setting (box data "dynamic-min"; /glbbox create <name> dynamic x9 x36, /glbbox dynamic <name> x9|off): the box is
+# built at the finer quality and viewers far away get the coarser one, using the same machinery as render.lod and render.lod-step below
+# (it needs render.hide-empty-frames, and works whatever render.lod says).
 # render.lod (default false): far from an upscaled box a viewer gets maps that each cover 2x2, 3x3 ... fine cells, so the client has 4-36x fewer
 # frames to draw and maps to update. Needs render.hide-empty-frames. render.lod-step (default 1.5): blocks of distance per step. /glbbox opt lod on|off
 # render.parallax (default 0 = off): the picture of a map is a view through a window for the eye it was rendered for. With this on, every
 # map of an upscaled box also tells the client's shader that eye, and the shader slides the map between two updates so that it follows the
 # real camera (smooth tracking even when updates are late or the server's estimate is a little off). Needs the updated glbbox_mapctl pack.
 # 1 = the model is assumed half the box size behind the face; 0.5-2 scales that. /glbbox opt parallax on|off|<0-3>
+# render.parallax-edge (default true), render.parallax-edge-min (default 0), render.parallax-edge-fade (default 0.5): sliding a face
+# for the parallax correction opens a gap at the edge it shares with the neighbouring face along that axis, bigger the closer the camera is.
+# When the eye is outside the box along an axis the neighbouring face is visible: the sliding along that axis is scaled down, smoothly over
+# parallax-edge-fade blocks outside the box, to parallax-edge-min of its size (0 = switched off, 1 = no reduction).
+# /glbbox opt edge on|off, /glbbox opt edgemin <0-1>, /glbbox opt edgefade <blocks>
 # render.bundle-updates (default false): send all the maps of one render job to a viewer as ONE bundle packet. The client then applies them
 # in the same game task, so no frame shows part of a job updated and the rest not (tiles that are late / missing for a moment). /glbbox opt bundle on|off
 # render.max-inflight-kb (default 4096, 0 = off): no new render job for a viewer while this much map data is queued for its connection and not yet flushed

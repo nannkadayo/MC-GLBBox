@@ -155,9 +155,36 @@ public final class BoxManager {
 
     /** Creates the cube, the maps and the frames. Main thread only. */
     public BoxRuntime create(String name, World w, int ix, int iy, int iz, int sx, int sy, int sz, String materialName, int level) {
+        return create(name, w, ix, iy, iz, sx, sy, sz, materialName, level, 0);
+    }
+
+    /** Dynamic quality needs the far density to be a proper divisor of the near one (x36 = 6 and x9 = 3, not x36 and x16). */
+    public static void checkDynamic(int near, int far) {
+        if (far < 1 || far >= near || near % far != 0) {
+            throw new IllegalArgumentException("dynamic の 2 つの画質は、近い方の 1 ブロックあたりの枚数(例 x36 = 6x6)が、遠い方(例 x9 = 3x3)で割り切れる組み合わせにしてください。"
+                    + "使える例: x9 と x36(6÷3)、x4 と x16(4÷2)、x4 と x36(6÷2)、x9 と x81(9÷3)、x25 と x100(10÷5)");
+        }
+    }
+
+    /** Turns dynamic quality on (far = density of the far view) or off (0) for an existing box. */
+    public void setDynamic(BoxRuntime rt, int far) {
+        if (far > 0) checkDynamic(rt.data.density, far);
+        rt.data.dynamicMin = far;
+        save();
+    }
+
+    /** Sets the distance (blocks from the surface) at which a dynamic box switches to its far quality; 0 = use render.lod-step. */
+    public void setDynamicDistance(BoxRuntime rt, double blocks) {
+        rt.data.dynamicDist = Math.max(0.0, blocks);
+        save();
+    }
+
+    /** @param dynamicMin 0 = fixed quality; otherwise the density far viewers get (see {@link BoxData#dynamicMin}) */
+    public BoxRuntime create(String name, World w, int ix, int iy, int iz, int sx, int sy, int sz, String materialName, int level, int dynamicMin) {
         if (!validName(name)) throw new IllegalArgumentException("名前は英数字・_・- の1〜32文字にしてください");
         if (get(name) != null) throw new IllegalArgumentException("同名の箱が既に存在します: " + name);
         int density = densityForLevel(level);
+        if (dynamicMin > 0) checkDynamic(density, dynamicMin);
         checkSize(sx, sy, sz, density);
         Material mat = Material.AIR;
         String matName = "AIR";
@@ -178,6 +205,7 @@ public final class BoxManager {
         d.sy = sy;
         d.sz = sz;
         d.density = density;
+        d.dynamicMin = Math.max(0, dynamicMin);
         d.mapIds = BoxData.newIds(d.mapCount());
         d.fitSize = -1; // auto: fill the box
         d.align = "ground";
@@ -226,6 +254,7 @@ public final class BoxManager {
         int[] old = d.mapIds;
         d.sx = nsx; d.sy = nsy; d.sz = nsz;
         d.density = nk;
+        if (d.dynamicMin >= nk || d.dynamicMin > 0 && nk % d.dynamicMin != 0) d.dynamicMin = 0; // no longer a valid pair
         d.ix = nix; d.iz = niz;
         d.mapIds = BoxData.newIds(d.mapCount());
         System.arraycopy(old, 0, d.mapIds, 0, Math.min(old.length, d.mapIds.length));

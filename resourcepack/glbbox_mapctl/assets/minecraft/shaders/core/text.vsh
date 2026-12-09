@@ -13,12 +13,14 @@
 //     Grids larger than 15 do not fit a nibble: the header then has N = 0 and three more texels (9..11):
 //     N & 15 | high bits (N, i, j, span: one each) | N&15 ^ high ^ 0xE, and i, j, span hold their low four bits.
 //     The quad is moved to cell (i,j) of an NxN grid on that display plane, at span/N size, whatever its own facing is.
-//   * Optional parallax extension, nine more texels (at 9, or at 12 after the extended header): 0x3 | eye x (2 nibbles) | eye y |
-//     eye z | depth | xor, where the eye is the position (fraction of a block, 1/256) the picture was rendered for and depth is
+//   * Optional parallax extension, eleven more texels (at 9, or at 12 after the extended header): 0x3 | eye x (2 nibbles) | eye y |
+//     eye z | depth | weight U | weight V | xor, where the eye is the position (fraction of a block, 1/256) the picture was rendered for and depth is
 //     how far behind the face the model sits (units of 1/4 block). The picture is a view through a window, so when the camera
 //     has moved on since the picture was drawn the window content has to slide: the quad is moved along the display plane by
 //     (camera - that eye) * depth / (distance + depth). The camera is the origin of the (camera-relative) vertex positions; its
-//     fraction of a block is -CameraOffset. With a perfect server estimate the shift is zero.
+//     fraction of a block is -CameraOffset. With a perfect server estimate the shift is zero. The weights (0..15 = 0..1) scale the
+//     sliding along the face's right (U) and down (V) axes: the server lowers one when the eye is outside the box along that
+//     axis, because the neighbouring face is then visible and sliding this face towards or away from it would open a gap.
 //   * Maps without a valid control block (every vanilla map) are drawn exactly as before.
 // The fragment shader replaces the control texels (ctlFlag of them: 9, 12, +9 with the parallax extension) by the row below.
 
@@ -114,18 +116,18 @@ int nibbleOf(vec4 c) {
     return -1;
 }
 
-// The parallax extension (texels at .. at+8): the shift of the display plane's content for the camera's movement since the
+// The parallax extension (texels at .. at+10): the shift of the display plane's content for the camera's movement since the
 // picture was drawn. Returns false when the extension is absent or invalid.
 bool parallaxShift(vec3 blockCentre, int disp, int at, out vec3 shift) {
     shift = vec3(0.0);
-    int e[9];
+    int e[11];
     int sum = 0;
-    for (int k = 0; k < 9; k++) {
+    for (int k = 0; k < 11; k++) {
         e[k] = nibbleOf(texelFetch(Sampler0, ivec2(at + k, 0), 0));
         if (e[k] < 0) return false;
-        if (k < 8) sum ^= e[k];
+        if (k < 10) sum ^= e[k];
     }
-    if (e[0] != 3 || e[8] != sum) return false;
+    if (e[0] != 3 || e[10] != sum) return false;
     float depth = float(e[7]) * 0.25;
     if (depth <= 0.0) return false;
     vec3 eye0 = vec3(float(e[1] * 16 + e[2]), float(e[3] * 16 + e[4]), float(e[5] * 16 + e[6])) / 256.0;
@@ -141,8 +143,8 @@ bool parallaxShift(vec3 blockCentre, int disp, int at, out vec3 shift) {
     // The correction therefore fades out between 0.3 and 0.45 block instead of wrapping.
     float du = dot(d, FACE_U[disp]);
     float dv = dot(d, FACE_V[disp]);
-    du *= 1.0 - smoothstep(0.3, 0.45, abs(du));
-    dv *= 1.0 - smoothstep(0.3, 0.45, abs(dv));
+    du *= (1.0 - smoothstep(0.3, 0.45, abs(du))) * (float(e[8]) / 15.0);
+    dv *= (1.0 - smoothstep(0.3, 0.45, abs(dv))) * (float(e[9]) / 15.0);
     vec3 s = (du * FACE_U[disp] + dv * FACE_V[disp]) * k;
     float len = length(s);
     if (len > PARALLAX_MAX) s *= PARALLAX_MAX / len;
@@ -150,7 +152,7 @@ bool parallaxShift(vec3 blockCentre, int disp, int at, out vec3 shift) {
     return true;
 }
 
-// Offset to add to the vertex; flag = the number of control texels (9, 12 with the extended header, +9 with the parallax
+// Offset to add to the vertex; flag = the number of control texels (9, 12 with the extended header, +11 with the parallax
 // extension), 0 when the map carries no valid control block.
 vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
     flag = 0.0;
@@ -194,7 +196,7 @@ vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
     vec3 off = target - current;
     vec3 shift;
     if (parallaxShift(pos - current, disp, int(ctl), shift)) {
-        ctl += 9.0;
+        ctl += 11.0;
         off += shift;
     }
     flag = ctl;

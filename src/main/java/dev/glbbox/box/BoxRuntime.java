@@ -166,27 +166,90 @@ public final class BoxRuntime {
         });
     }
 
-    /** Largest divisor of the grid size n that is at most x (at least 1). */
-    private int bestSpan(double x) {
+    /** Largest divisor of the grid size n that is at most x and at most cap (at least 1). */
+    private int bestSpan(double x, int cap) {
         int best = 1;
-        for (int s = 2; s <= data.density; s++) if (data.density % s == 0 && s <= x) best = s;
+        for (int s = 2; s <= Math.min(cap, data.density); s++) if (data.density % s == 0 && s <= x) best = s;
         return best;
     }
 
-    /** Main thread: picks the level of detail for a viewer from its distance to the box surface (with hysteresis). */
+    /** Dynamic quality of this box: the largest span a far viewer may get (density / dynamicMin), or 1 when the box is not dynamic. */
+    public int dynamicMaxSpan() {
+        int lo = data.dynamicMin;
+        return lo >= 1 && lo < data.density && data.density % lo == 0 ? data.density / lo : 1;
+    }
+
+    /**
+     * Blocks of distance per step of span. A dynamic box with a set distance D reaches its far quality (span {@code dyn}) at D blocks, so
+     * the step is D / dyn; otherwise render.lod-step applies.
+     */
+    private double lodStepOf(int dyn) {
+        return dyn > 1 && data.dynamicDist > 0 ? Math.max(0.1, data.dynamicDist / dyn) : plugin.cfg().lodStep;
+    }
+
+    /** Distance (blocks from the surface) at which a dynamic box gets its far quality; 0 when the box is not dynamic. */
+    public double dynamicDistance() {
+        int dyn = dynamicMaxSpan();
+        return dyn > 1 ? lodStepOf(dyn) * dyn : 0;
+    }
+
+    /** Seconds ahead the viewer's closing speed is projected when deciding to go finer: the finer level is prepared before it is needed. */
+    private static final double LOD_LEAD_S = 0.5;
+    /** Ticks the preparation of a finer level may take before it is committed anyway. */
+    private static final int LOD_PREP_MAX_TICKS = 60;
+
+    /**
+     * Main thread: picks the level of detail for a viewer from its distance to the box surface (with hysteresis).
+     * Getting finer is done in two steps so the picture never breaks: first the frames the finer level needs are shown (their maps are
+     * still blank, so nothing changes on screen); only when they are there is the level switched and all pictures sent in one bundle.
+     * Getting coarser switches at once, and the maps that stop standing in are blanked in the same bundle as the new pictures.
+     */
     private void updateLod(ViewerState vs, double surfaceDist) {
         RenderConfig cfg = plugin.cfg();
+        long nowN = System.nanoTime();
+        if (!Double.isNaN(vs.lastSurf) && nowN > vs.lastSurfNanos) {
+            double v = (vs.lastSurf - surfaceDist) / ((nowN - vs.lastSurfNanos) / 1e9); // blocks/s towards the box
+            vs.closing = vs.closing * 0.7 + Math.max(0.0, Math.min(12.0, v)) * 0.3;
+        }
+        vs.lastSurf = surfaceDist;
+        vs.lastSurfNanos = nowN;
         int cur = vs.lod == null ? 1 : vs.lod.span;
-        int want = cur;
-        if (data.density <= 1 || !cfg.lodEnabled || !cfg.hideEmptyFrames || data.debug) {
+        int tgt = vs.prepSpan > 0 ? vs.prepSpan : cur; // the level the viewer is heading for
+        int want = tgt;
+        int dyn = dynamicMaxSpan(); // dynamic boxes switch their quality by distance whatever render.lod says
+        boolean on = !(data.density <= 1 || !(dyn > 1 || cfg.lodEnabled) || !cfg.hideEmptyFrames || data.debug);
+        if (!on) {
             want = 1;
         } else {
-            double step = cfg.lodStep;
-            int a = bestSpan(surfaceDist / step);
-            if (a > cur) { int b = bestSpan(surfaceDist * 0.92 / step); if (b > cur) want = b; }
-            else if (a < cur) { int b = bestSpan(surfaceDist / 0.92 / step); if (b < cur) want = b; }
+            double step = lodStepOf(dyn);
+            int cap = dyn > 1 ? dyn : data.density;
+            int a = bestSpan(surfaceDist / step, cap);
+            if (a > tgt) {
+                int b = bestSpan(surfaceDist * 0.92 / step, cap);
+                if (b > tgt) want = b;
+            } else {
+                double de = Math.max(0.0, surfaceDist - LOD_LEAD_S * vs.closing); // a fast approach counts as being closer
+                int a2 = bestSpan(de / step, cap);
+                if (a2 < tgt) { int b = bestSpan(de / 0.92 / step, cap); if (b < tgt) want = b; }
+            }
         }
-        if (want != cur) applyLod(vs, want);
+        if (want > 1 && dyn > 1 && want > dyn) want = dyn;
+        if (want >= cur) { // coarser (or unchanged, or the preparation is no longer wanted)
+            vs.prepSpan = 0;
+            if (want != cur) applyLod(vs, want);
+            return;
+        }
+        if (!on) { // finer, but nothing is hidden any more: nothing to prepare
+            vs.prepSpan = 0;
+            applyLod(vs, want);
+            return;
+        }
+        if (want != vs.prepSpan) { vs.prepSpan = want; vs.prepTicks = 0; vs.prepWait = Integer.MAX_VALUE; }
+        vs.prepTicks++;
+        if (vs.prepTicks >= 2 && (vs.prepWait == 0 || vs.prepTicks > LOD_PREP_MAX_TICKS)) {
+            vs.prepSpan = 0;
+            applyLod(vs, want);
+        }
     }
 
     private void applyLod(ViewerState vs, int span) {
@@ -195,14 +258,10 @@ public final class BoxRuntime {
         Arrays.fill(vs.needFull, true); // every standing-in map gets a new picture and header
         vs.wantsRender = true;
         if (nl != null) {
-            // the maps that no longer stand in for anything show nothing, and their frames go away soon
-            for (int idx = 0; idx < vs.lastSent.length; idx++) {
-                if (nl.isRep[idx]) continue;
-                vs.hasContent[idx] = false;
-                vs.idle[idx] = 20;
-                Patch p = prepareTile(vs, idx, null, controlPixels(idx));
-                if (p != null) sendPatch(p);
-            }
+            // the maps that no longer stand in for anything are blanked by the next job, in the same bundle as the new pictures
+            // (blanking them first would leave holes until the new pictures arrive); their frames stay until then
+            vs.blankPending = true;
+            for (int idx = 0; idx < vs.idle.length; idx++) if (!nl.isRep[idx]) vs.idle[idx] = 0;
         }
     }
 
@@ -243,6 +302,12 @@ public final class BoxRuntime {
         boolean hiddenByItem;
         /** Level of detail: null = full resolution. Replaced on the main thread; render jobs read it once. */
         volatile Lod lod;
+        /** Main thread: the finer span whose frames are being got ready (0 = none), ticks spent, and frames still waiting to be shown. */
+        int prepSpan, prepTicks, prepWait;
+        /** Set when the level got coarser: the maps that no longer stand in still have to be blanked (done by the next job). */
+        volatile boolean blankPending;
+        double lastSurf = Double.NaN, closing;
+        long lastSurfNanos;
         final java.util.HashMap<Integer, Lod> lods = new java.util.HashMap<>();
         volatile Sample sample;
         /** Client lag limit: the last measured lag, and how many times a job was held back for this viewer. */
@@ -288,7 +353,7 @@ public final class BoxRuntime {
         geo = g;
         controlPixels = null;
         lodCache.clear();
-        for (ViewerState v : viewers.values()) { v.lod = null; v.lods.clear(); }
+        for (ViewerState v : viewers.values()) { v.lod = null; v.lods.clear(); v.prepSpan = 0; v.blankPending = false; }
         if (data.density > 1) { // x4 upscale mode: every map carries a control block for the shader
             int[][] c = dev.glbbox.render.ControlBlock.forGeometry(g, faceBase);
             byte[][] px = new byte[c.length][];
@@ -327,7 +392,28 @@ public final class BoxRuntime {
         if (disp < 0 || disp > 5) return base;
         double size = disp < 2 ? data.sz : disp < 4 ? data.sx : data.sy; // box size along the face normal
         int depth = (int) Math.round(size * 0.5 * k / dev.glbbox.render.ControlBlock.DEPTH_UNIT);
-        return dev.glbbox.render.ControlBlock.extend(base, eye[0] + data.ix, eye[1] + data.iy, eye[2] + data.iz, Math.min(15, depth));
+        // Sliding a face along an axis opens a gap at the edge it shares with the neighbouring face on that axis, and the
+        // gap grows as the camera comes closer. When the eye is outside the box along that axis the neighbour is visible:
+        // the sliding along it is weakened, then, until it is off.
+        int uAxis = disp == 2 || disp == 3 ? 2 : 0;   // the face's right axis: x, or z on the west / east faces
+        int vAxis = disp < 4 ? 1 : 2;                 // its down axis: y, or z on the top / bottom faces
+        double[] ext = {data.sx, data.sy, data.sz};
+        int wu = axisWeight(eye[uAxis], ext[uAxis]), wv = axisWeight(eye[vAxis], ext[vAxis]);
+        return dev.glbbox.render.ControlBlock.extend(base, eye[0] + data.ix, eye[1] + data.iy, eye[2] + data.iz, Math.min(15, depth), wu, wv);
+    }
+
+    /**
+     * 0..15: how much of the sliding along an axis is kept when the eye is at {@code e} and the box spans 0..size on that axis.
+     * Inside the box's range it is all of it; outside it falls smoothly to render.parallax-edge-min over render.parallax-edge-fade
+     * blocks (all of it, always, when render.parallax-edge is off).
+     */
+    private int axisWeight(double e, double size) {
+        RenderConfig cfg = plugin.cfg();
+        if (!cfg.parallaxEdge) return 15;
+        double out = Math.max(0.0, Math.max(-e, e - size));
+        double t = Math.min(1.0, out / cfg.parallaxEdgeFade);
+        double keep = cfg.parallaxEdgeMin + (1.0 - cfg.parallaxEdgeMin) * (1.0 - t * t * (3.0 - 2.0 * t));
+        return (int) Math.round(keep * 15.0);
     }
 
     /** Called by the manager after it changed the box dimensions and re-spawned the frames. */
@@ -697,7 +783,8 @@ public final class BoxRuntime {
         int[] fb = faceBase;
         int showBudget = plugin.cfg().toggleBudget;   // frames shown per tick (each show/hide costs the server a spawn/despawn packet burst)
         int budget = Math.max(10, showBudget / 2);     // frames hidden per tick
-        final Lod lod = vs.lod;
+        final Lod lod = vs.prepSpan > 0 ? (vs.prepSpan <= 1 ? null : vs.lods.computeIfAbsent(vs.prepSpan, sp -> new Lod(lodShared(sp)))) : vs.lod;
+        int waiting = 0; // frames of the target level that are wanted but not shown yet
         final int m = plugin.cfg().hideMargin * (lod == null ? 1 : lod.span); // margin counted in fine tiles
         final double pre = plugin.cfg().hidePreshow;
         org.bukkit.Location el = p.getEyeLocation();
@@ -735,9 +822,10 @@ public final class BoxRuntime {
                             counts[0]++;
                             if (e != null && e.isValid()) showFrame(vs, p, idx, e);
                         }
+                        if (vs.hidden[idx]) waiting++;
                     } else if (!vs.hidden[idx]) {
                         if (vs.idle[idx] < 20) vs.idle[idx]++;
-                        else if (budget > 0 && e != null && e.isValid()) {
+                        else if (budget > 0 && !vs.blankPending && e != null && e.isValid()) {
                             budget--;
                             counts[1]++;
                             vs.hidden[idx] = true;
@@ -747,6 +835,7 @@ public final class BoxRuntime {
                 }
             }
         }
+        vs.prepWait = waiting;
         if (stale) frameEntities(true); // frames were re-created or unloaded: look them up again (at most every 2 s)
     }
 
@@ -1043,6 +1132,7 @@ public final class BoxRuntime {
             List<ForkJoinTask<?>> faceTasks = new ArrayList<>();
             int[] tileCount = {0};
             final java.util.concurrent.ConcurrentLinkedQueue<Patch> patches = new java.util.concurrent.ConcurrentLinkedQueue<>();
+            final List<ViewerState> blanked = new ArrayList<>();
             // GPU backend: the soup is uploaded once per job; faces then render their tiles on the GPU
             final dev.glbbox.gpu.GpuRenderer gpuR = plugin.gpu();
             if (gpuR != null) {
@@ -1059,6 +1149,14 @@ public final class BoxRuntime {
                 final double[] renderEye = dev.glbbox.render.EyeClamp.pushOut(new double[]{e.ex, e.ey, e.ez},
                         data.sx, data.sy, data.sz, data.minEyeDist);
                 final Lod lod = vs.lod; // level of detail for this viewer in this job (null = full resolution)
+                if (lod != null && vs.blankPending) {
+                    for (int idx = 0; idx < vs.lastSent.length; idx++) {
+                        if (lod.isRep[idx] || !vs.hasContent[idx]) continue;
+                        Patch bp = prepareTile(vs, idx, null, controlPixels(idx));
+                        if (bp != null) patches.add(bp);
+                    }
+                    blanked.add(vs);
+                }
                 final FaceGeometry[] gv = lod == null ? gg : lod.geo;
                 final int[] fbv = lod == null ? fb : lod.base;
                 final FaceView[] views = lod == null ? vs.views : lod.views;
@@ -1121,6 +1219,7 @@ public final class BoxRuntime {
             phaseRaster = (System.nanoTime() - p2) / 1e6f;
             // all tiles of this frame go out back-to-back so the client applies them in the same render frame
             sendPatches(patches);
+            for (ViewerState v : blanked) v.blankPending = false; // the old frames may go now: the new pictures are on their way
             patchEma = patchEma * 0.7 + patches.size() * 0.3;
             lastTiles = tileCount[0];
             lastError = null;
@@ -1382,7 +1481,7 @@ public final class BoxRuntime {
         for (ViewerState v : viewers.values()) {
             int hid = 0;
             for (boolean h : v.hidden) if (h) hid++;
-            l.add("level of detail: span " + (v.lod == null ? 1 : v.lod.span) + " (1 = full resolution)" + (plugin.cfg().lodEnabled ? "" : " [lod off]"));
+            l.add("level of detail: span " + (v.lod == null ? 1 : v.lod.span) + (v.prepSpan > 0 ? " (getting ready for span " + v.prepSpan + ": " + v.prepWait + " frames to show)" : "") + " (1 = full resolution)" + (dynamicMaxSpan() > 1 ? " [dynamic x" + data.dynamicMin * data.dynamicMin + "-x" + data.density * data.density + "]" : plugin.cfg().lodEnabled ? "" : " [lod off]"));
             l.add("frames shown to viewer: " + (v.hidden.length - hid) + " / " + v.hidden.length + (data.density > 1 && plugin.cfg().hideEmptyFrames ? "" : " (hiding off)"));
         }
         if (data.density > 1 && plugin.cfg().hideEmptyFrames) {
@@ -1400,7 +1499,8 @@ public final class BoxRuntime {
         ModelState st = ms;
         l.add("world=" + data.worldName + " origin=" + data.ix + "," + data.iy + "," + data.iz + " size=" + data.sx + "x" + data.sy + "x" + data.sz
                 + " maps=" + data.mapCount() + " density=" + data.density + " (" + 128 * data.density + "px/block"
-                + (plugin.cfg().levelOf(data.density) > 0 ? ", lv" + plugin.cfg().levelOf(data.density) : "") + ") cube=" + data.material);
+                + (plugin.cfg().levelOf(data.density) > 0 ? ", lv" + plugin.cfg().levelOf(data.density) : "") + ") cube=" + data.material
+                + (dynamicMaxSpan() > 1 ? " dynamic=x" + data.dynamicMin * data.dynamicMin + "(far)..x" + data.density * data.density + "(near), far from " + String.format("%.1f", dynamicDistance()) + " blocks" + (data.dynamicDist > 0 ? "" : " (render.lod-step)") + (plugin.cfg().hideEmptyFrames ? "" : " [needs render.hide-empty-frames: inactive]") : ""));
         l.add("model=" + (data.model == null ? "(none)" : data.model)
                 + (currentModel != null ? " tris=" + currentModel.triCount + " verts=" + currentModel.vertexCount
                 + " anims=" + currentModel.anims.length : ""));

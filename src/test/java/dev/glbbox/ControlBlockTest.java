@@ -61,9 +61,9 @@ class ControlBlockTest {
     @Test
     void parallaxExtensionCarriesTheEyeAfterTheHeader() {
         byte[] base = ControlBlock.pixels(3, 4, 1, 2, 1);
-        assertSame(base, ControlBlock.extend(base, 1.0, 2.0, 3.0, 0), "depth 0: no extension");
+        assertSame(base, ControlBlock.extend(base, 1.0, 2.0, 3.0, 0, 15, 15), "depth 0: no extension");
         assertEquals(-1, ControlBlock.parStart(base));
-        byte[] ext = ControlBlock.extend(base, 12.25, -3.5, 100.75, 6);
+        byte[] ext = ControlBlock.extend(base, 12.25, -3.5, 100.75, 6, 15, 5);
         assertEquals(base.length + ControlBlock.PAR_TEXELS, ext.length);
         assertEquals(base.length, ControlBlock.parStart(ext));
         for (int k = 0; k < base.length; k++) assertEquals(base[k], ext[k]);
@@ -74,14 +74,16 @@ class ControlBlockTest {
         assertEquals(128, n[3] * 16 + n[4], "y: -3.5 -> .5");
         assertEquals(192, n[5] * 16 + n[6], "z: .75");
         assertEquals(6, n[7]);
+        assertEquals(15, n[8], "weight along the right axis");
+        assertEquals(5, n[9], "weight along the down axis");
         int x = 0;
         for (int k = 0; k < n.length - 1; k++) x ^= n[k];
         assertEquals(x, n[n.length - 1]);
         // after the extended grid header (grids larger than 15) it starts at texel 12
         byte[] big = ControlBlock.pixels(3, 18, 3, 5, 1);
         assertEquals(12, big.length);
-        assertEquals(12, ControlBlock.parStart(ControlBlock.extend(big, 0.5, 0.5, 0.5, 3)));
-        int[] w = ControlBlock.parNibbles(0.9999, 0.0, 0.0, 1);
+        assertEquals(12, ControlBlock.parStart(ControlBlock.extend(big, 0.5, 0.5, 0.5, 3, 15, 15)));
+        int[] w = ControlBlock.parNibbles(0.9999, 0.0, 0.0, 1, 15, 15);
         assertEquals(0, w[1] * 16 + w[2], "a fraction that rounds up to a whole block wraps to 0");
         for (int v = 0; v < 16; v++) assertEquals(v, ControlBlock.nibbleOfPalette((byte) ControlBlock.PALETTE[v]));
     }

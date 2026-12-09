@@ -56,7 +56,7 @@ public final class ControlBlock {
     }
 
     /** Texels of the optional parallax extension that follows the header (at texel 9, or 12 after the extended grid header). */
-    public static final int PAR_TEXELS = 9;
+    public static final int PAR_TEXELS = 11;
     /** Magic nibble of the parallax extension. */
     public static final int PAR_MAGIC = 3;
     /** The extension's depth nibble counts in this many blocks. */
@@ -68,8 +68,12 @@ public final class ControlBlock {
         return -1;
     }
 
-    /** Nibbles of the parallax extension: magic, eye x/y/z as the fraction of a block (two nibbles each, 1/256), depth, xor. */
-    public static int[] parNibbles(double ex, double ey, double ez, int depth) {
+    /**
+     * Nibbles of the parallax extension: magic, eye x/y/z as the fraction of a block (two nibbles each, 1/256), depth,
+     * the weights (0..15 = 0..1) of the correction along the face's right (U) and down (V) axes, xor.
+     * The weights let the server switch off the sliding across an edge that another visible face shares (see HOW_IT_WORKS 14.9).
+     */
+    public static int[] parNibbles(double ex, double ey, double ez, int depth, int wu, int wv) {
         int[] n = new int[PAR_TEXELS];
         n[0] = PAR_MAGIC;
         double[] e = {ex, ey, ez};
@@ -79,6 +83,8 @@ public final class ControlBlock {
             n[2 + 2 * a] = q & 15;
         }
         n[7] = Math.max(0, Math.min(15, depth));
+        n[8] = Math.max(0, Math.min(15, wu));
+        n[9] = Math.max(0, Math.min(15, wv));
         for (int k = 0; k < PAR_TEXELS - 1; k++) n[PAR_TEXELS - 1] ^= n[k];
         return n;
     }
@@ -90,10 +96,11 @@ public final class ControlBlock {
      *
      * @param base  the header pixels (from {@link #pixels}: 9, or 12 for grids larger than 15)
      * @param depth how far behind the face the model sits, in {@link #DEPTH_UNIT} (0 = no correction, base only)
+     * @param wu,wv weights 0..15 of the correction along the face's right / down axes
      */
-    public static byte[] extend(byte[] base, double ex, double ey, double ez, int depth) {
+    public static byte[] extend(byte[] base, double ex, double ey, double ez, int depth, int wu, int wv) {
         if (base == null || depth <= 0) return base;
-        int[] n = parNibbles(ex, ey, ez, depth);
+        int[] n = parNibbles(ex, ey, ez, depth, wu, wv);
         byte[] b = new byte[base.length + PAR_TEXELS];
         System.arraycopy(base, 0, b, 0, base.length);
         for (int k = 0; k < PAR_TEXELS; k++) b[base.length + k] = (byte) PALETTE[n[k]];
