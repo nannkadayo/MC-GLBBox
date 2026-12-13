@@ -87,7 +87,7 @@ First, **change nothing and use x4–x16.** Then adjust to your setup:
 
 | Setting | Recommendation |
 |---|---|
-| **Mode (x4–x441)** | **x4–x16 are recommended.** x25 can be selected. **x36 and above are locked and need `/glbbox unlock`.** **x36 was the lowest line at which the author's PC (Ryzen 5 3600 / RTX 3070) ran a 3×3×3 box comfortably.** A weaker PC should be heavier, but that has not been checked. x36 and above need tuning with `opt` (`tiles`, `lag`, `dynamic` and so on), and x49 and above have not been run in the game. Costs such as rebuilding map textures on the client grow with the number of maps, so lower the mode for big boxes. |
+| **Mode (x4–x441)** | **x4–x16 are recommended.** x25 can be selected. **x36 and above are locked and need `/glbbox unlock`.** **x36 was the lowest line at which the author's PC (Ryzen 5 3600 / RTX 3070) kept a 3×3×3 box working at an acceptable level** (the client runs at about 60 FPS and the maps update a little slower than that, with some delay). With `dynamic x9 x36`, going to x36 only when you come close, it is fine (see "About dynamic" below). A weaker PC should be heavier, but that has not been checked. x36 and above need tuning with `opt` (`tiles`, `lag`, `dynamic` and so on), and x49 and above have not been run in the game. Costs such as rebuilding map textures on the client grow with the number of maps, so lower the mode for big boxes. |
 | **fps** (`/glbbox quality <box> fps`, or `render.fps`) | Default 30. Raise it (up to 240) for smoother animation and camera tracking; it costs more rendering and sending. Set it to what your machine can take. |
 | **backend** (`/glbbox render gpu`) | **With a reasonably capable discrete graphics card, use `gpu`.** Rendering gets much faster. It can, however, send more updates than the client can apply (x25 and above); hold it back with `opt tiles` or `opt lag`. On integrated or old graphics cards, the CPU backend can be steadier. |
 | **hide** (`/glbbox opt hide on`) | **Recommended if the (client) CPU is weak.** It only hides frames nobody can see, so **the picture hardly changes** while fewer frames are drawn. |
@@ -106,13 +106,13 @@ First, **change nothing and use x4–x16.** Then adjust to your setup:
 
 ### What the author's machine can run (a guide)
 
-Results on the author's machine (**Ryzen 5 3600 / RTX 3070 / 32 GB RAM (DDR4-2400)**, GPU backend, local server). **This machine is the lowest spec at which x36 ran comfortably.**
+Results on the author's machine (**Ryzen 5 3600 / RTX 3070 / 32 GB RAM (DDR4-2400)**, GPU backend, local server). **This machine is the lowest spec at which x36 still worked at an acceptable level.**
 
-- **A 3×3×3 box ran comfortably at x36.** That is this PC's lowest line.
+- **A 3×3×3 box at x36 worked at an acceptable level: the client ran at about 60 FPS and the maps updated a little slower than that, with some delay.** That is this PC's lowest line. Combined with `dynamic` (coarser maps when far away) it is fine.
 - **For a 4×4×4 box, x16 is that lowest line.** A 4×4×4 box at x16 (effectively) with `dynamic x9` **held 100 FPS or more.**
 - **On this PC, going finer than that (a bigger box or a higher mode) makes rendering lag, and the maps' own FPS drops and arrives late.** The picture then looks as if it wobbles relative to the view, and becomes unstable. How far a weaker PC gets has not been checked.
 
-One spark profile of the client showed about half of the render thread going to **work that grows with the number of visible maps** (searching the list of draw types, and rebuilding the maps that were updated). The author thinks this is why how much runs comfortably is set by the number of maps. It is one profile on one PC, so this is not certain.
+One spark profile of the client showed about half of the render thread going to **work that grows with the number of visible maps** (searching the list of draw types, and rebuilding the maps that were updated). The author thinks this is why how much runs is set by the number of maps. It is one profile on one PC, so this is not certain.
 
 The settings at the time (the values `/glbbox opt` shows; items that were not saved are at their defaults):
 
@@ -142,6 +142,7 @@ Once you know the cause, leave that setting off, or ease the ones that take a va
 ```
 
 - x36 up close, x9 from afar, switched automatically per player from that player's position. The order in which you write the two qualities does not matter.
+- **An example for using x36**: `create aa barrier dynamic x9 x36 dist:1 size:3`. **x36 only when you come within 1 block of the surface and the picture quality starts to matter**, x9 farther away. On the author's machine x36 runs reasonably this way, and **the lag when it switches was not much of a bother** (the author's impression, not measured).
 - **Switching distance**: add `dist:5` (`... dynamic x9 x36 dist:5 size:2`) to get the far quality from 5 blocks off the box surface. Change it later with `/glbbox dynamic aa dist 5`; `dist auto` goes back to deriving it from `opt lodstep`.
 - For an existing box, `/glbbox dynamic aa x9` sets the far quality (the near quality is the box's current one). `/glbbox dynamic aa off` removes it; `/glbbox dynamic aa` shows the current setting.
 - **Any combination works as long as the far quality is coarser than the near one** (x9 with x36, x9 with x25, x16 with x121 ...). Pairs whose maps per block divide evenly (x9 with x36 ...) use the classic grouping; pairs that do not (x9 with x25 ...) use a **borrowed-frame method** (`MixedLod`): each far map is hosted by a near-quality frame in the same block cell. The latter is new and not yet checked in game.
@@ -258,7 +259,7 @@ On the author's machine (Ryzen 5 3600 / RTX 3070, one player, x36 3×3×3, ~56k-
 | `x400` 🔒 | 20×20 | 2,560 px/block | 21,600 |
 | `x441` 🔒 | 21×21 | 2,688 px/block | 23,814 |
 
-x36 and above (🔒) draw many maps and are heavy, so they are locked by default (x36 runs comfortably in 3×3×3 on a PC about as capable as the author's; x49 and above are heavier still). `/glbbox unlock` makes them usable. x49 and above have not been run in the game.
+x36 and above (🔒) draw many maps and are heavy, so they are locked by default (x36 runs, with some delay, in 3×3×3 on a PC about as capable as the author's, and is fine combined with `dynamic`; x49 and above are heavier still). `/glbbox unlock` makes them usable. x49 and above have not been run in the game.
 
 ## Troubleshooting
 

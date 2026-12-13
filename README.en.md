@@ -38,7 +38,7 @@ GLB model ─▶ 1 pose ─▶ 2 per-viewer projection and drawing ─▶ 3 send
 | Upscale | N×N maps per block. The resource pack's shader reads the header at the top of each map and re-places it | [ch. 14](docs/HOW_IT_WORKS.md#14-アップスケールとリソースパック) |
 | Load reduction | Hide empty and unseen frames (`hide`, `tight`), coarser maps at a distance (`lod`, `dynamic`), fewer updates thanks to parallax correction (`parallax`), update caps (`tiles`, `lag`, `adapt`) | [Guide](docs/GUIDE.en.md#performance-tuning-glbbox-opt) |
 
-**What to expect**: how heavy it gets is set by the **number of maps** the client draws (preparing the draw and rebuilding updated maps both grow with it). The author's machine (Ryzen 5 3600 / RTX 3070) is **the lowest spec at which x36 runs comfortably in a 3×3×3 box.** For a 4×4×4 box, x16 is that lowest line. See the [Guide](docs/GUIDE.en.md#what-the-authors-machine-can-run-a-guide).
+**What to expect**: how heavy it gets is set by the **number of maps** the client draws (preparing the draw and rebuilding updated maps both grow with it). On the author's machine (Ryzen 5 3600 / RTX 3070), **x36 in a 3×3×3 box is the lowest line that still works at an acceptable level: the client runs at about 60 FPS and the maps update a little slower than that, with some delay.** With `dynamic x9 x36`, going to x36 only when you come close (e.g. `dist:1`), it is fine. For a 4×4×4 box, x16 is that lowest line. See the [Guide](docs/GUIDE.en.md#what-the-authors-machine-can-run-a-guide).
 
 ## Features
 
@@ -112,7 +112,7 @@ Maps are fixed at 128 px per block. **Upscale** covers each block face with **N�
 
 The full table up to x441 is in the [Guide](docs/GUIDE.en.md#all-upscale-modes).
 
-🔒 **x36 and above are locked by default.** They draw many maps and are heavy, so they are locked by default (x36 runs comfortably in 3×3×3 on a PC about as capable as the author's; x49 and above are heavier still). While locked they are not offered in tab completion and are refused if typed. To use them, **an OP runs `/glbbox unlock`** (saved in `render.unlock-extreme`); `/glbbox unlock off` locks them again. Boxes that already use such a mode keep working.
+🔒 **x36 and above are locked by default.** They draw many maps and are heavy, so they are locked by default (x36 runs, with some delay, in 3×3×3 on a PC about as capable as the author's, and is fine combined with `dynamic`; x49 and above are heavier still). While locked they are not offered in tab completion and are refused if typed. To use them, **an OP runs `/glbbox unlock`** (saved in `render.unlock-extreme`); `/glbbox unlock off` locks them again. Boxes that already use such a mode keep working.
 
 ```
 /glbbox create fine glass size:3 x16     # choose at creation (x4 / x9 / x16 / x25; x36 and above need `/glbbox unlock`)
