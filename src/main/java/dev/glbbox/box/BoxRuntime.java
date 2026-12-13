@@ -110,6 +110,7 @@ public final class BoxRuntime {
 
     /** What a LOD level needs that does not depend on the viewer (cached per span; dropped when the geometry changes). */
     private static final class LodShared {
+        final int key;           // the cache key: the span (MIXED-LOD: a mixed level's key, see MixedLod)
         final int span;
         final FaceGeometry[] geo;
         final int[] base;
@@ -117,13 +118,14 @@ public final class BoxRuntime {
         final boolean[] isRep;   // fine map index -> does it stand in for a coarse map?
         final byte[][] control;  // fine map index -> header pixels (null if it does not stand in)
 
-        LodShared(int span, FaceGeometry[] geo, int[] base, int[] fineIdx, boolean[] isRep, byte[][] control) {
-            this.span = span; this.geo = geo; this.base = base; this.fineIdx = fineIdx; this.isRep = isRep; this.control = control;
+        LodShared(int key, int span, FaceGeometry[] geo, int[] base, int[] fineIdx, boolean[] isRep, byte[][] control) {
+            this.key = key; this.span = span; this.geo = geo; this.base = base; this.fineIdx = fineIdx; this.isRep = isRep; this.control = control;
         }
     }
 
     /** One viewer's view of a LOD level: shared tables plus the viewer's own per-face projection buffers. */
     static final class Lod {
+        final int key;
         final int span;
         final FaceGeometry[] geo;
         final int[] base;
@@ -133,7 +135,7 @@ public final class BoxRuntime {
         final FaceView[] views = new FaceView[FaceGeometry.FACES];
 
         Lod(LodShared s) {
-            this.span = s.span; this.geo = s.geo; this.base = s.base; this.fineIdx = s.fineIdx; this.isRep = s.isRep; this.control = s.control;
+            this.key = s.key; this.span = s.span; this.geo = s.geo; this.base = s.base; this.fineIdx = s.fineIdx; this.isRep = s.isRep; this.control = s.control;
             for (int i = 0; i < views.length; i++) views[i] = new FaceView(s.geo[i]);
         }
     }
@@ -142,6 +144,10 @@ public final class BoxRuntime {
 
     private LodShared lodShared(int span) {
         return lodCache.computeIfAbsent(span, s -> {
+            if (MixedLod.isKey(s)) { // MIXED-LOD
+                MixedLod.Tables t = MixedLod.build(data.sx, data.sy, data.sz, geo, faceBase, data.density, MixedLod.farOf(s));
+                return new LodShared(s, t.span(), t.geo(), t.base(), t.fineIdx(), t.isRep(), t.control());
+            }
             int n = data.density;
             FaceGeometry[] cg = FaceGeometry.create(data.sx, data.sy, data.sz, n / s);
             int[] cb = FaceGeometry.faceBase(cg);
@@ -162,7 +168,7 @@ public final class BoxRuntime {
                     control[fi] = dev.glbbox.render.ControlBlock.pixels(h[0], h[1], h[2], h[3], h[4]);
                 }
             }
-            return new LodShared(s, cg, cb, fineIdx, isRep, control);
+            return new LodShared(s, s, cg, cb, fineIdx, isRep, control);
         });
     }
 
@@ -190,7 +196,19 @@ public final class BoxRuntime {
     /** Distance (blocks from the surface) at which a dynamic box gets its far quality; 0 when the box is not dynamic. */
     public double dynamicDistance() {
         int dyn = dynamicMaxSpan();
+        if (MixedLod.applies(data)) return mixedDistance(); // MIXED-LOD
         return dyn > 1 ? lodStepOf(dyn) * dyn : 0;
+    }
+
+    /** Is dynamic quality set on this box (a dividing pair, or a mixed one)? */
+    public boolean dynamicActive() {
+        return dynamicMaxSpan() > 1 || MixedLod.applies(data); // MIXED-LOD
+    }
+
+    /** MIXED-LOD: blocks from the surface at which a mixed pair switches to its far level. */
+    private double mixedDistance() {
+        if (data.dynamicDist > 0) return data.dynamicDist;
+        return plugin.cfg().lodStep * ((data.density + data.dynamicMin - 1) / data.dynamicMin);
     }
 
     /** Seconds ahead the viewer's closing speed is projected when deciding to go finer: the finer level is prepared before it is needed. */
@@ -213,13 +231,17 @@ public final class BoxRuntime {
         }
         vs.lastSurf = surfaceDist;
         vs.lastSurfNanos = nowN;
-        int cur = vs.lod == null ? 1 : vs.lod.span;
+        int cur = vs.lod == null ? 1 : vs.lod.key;
         int tgt = vs.prepSpan > 0 ? vs.prepSpan : cur; // the level the viewer is heading for
         int want = tgt;
         int dyn = dynamicMaxSpan(); // dynamic boxes switch their quality by distance whatever render.lod says
-        boolean on = !(data.density <= 1 || !(dyn > 1 || cfg.lodEnabled) || !cfg.hideEmptyFrames || data.debug);
+        boolean mixed = MixedLod.applies(data); // MIXED-LOD
+        boolean on = !(data.density <= 1 || !(dyn > 1 || mixed || cfg.lodEnabled) || !cfg.hideEmptyFrames || data.debug);
         if (!on) {
             want = 1;
+        } else if (mixed) { // MIXED-LOD
+            double de = Math.max(0.0, surfaceDist - LOD_LEAD_S * vs.closing);
+            want = MixedLod.want(tgt, MixedLod.keyFor(data.dynamicMin), mixedDistance(), surfaceDist, de);
         } else {
             double step = lodStepOf(dyn);
             int cap = dyn > 1 ? dyn : data.density;
@@ -292,6 +314,10 @@ public final class BoxRuntime {
         long prevNanos;
         double lastEx = Double.NaN, lastEy, lastEz;
         float lastLx, lastLy, lastLz;
+        /** Angle (rad) the view turned between the last two render jobs, decaying; NaN until known (see ViewCone). */
+        volatile double turn = Double.NaN;
+        /** Render jobs each tile has been outside the view cone in a row (it is blanked after cone-blank-jobs of them). */
+        final short[] outJobs;
         int age, sinceRefresh;
         volatile boolean wantsRender = true;
         /** Adaptive rate: 1 = full speed; lowered while the client lags (see RenderConfig.adaptiveRate). */
@@ -324,6 +350,7 @@ public final class BoxRuntime {
             this.hasContent = new boolean[maps];
             this.hidden = new boolean[maps];
             this.idle = new short[maps];
+            this.outJobs = new short[maps];
             for (int i = 0; i < views.length; i++) views[i] = new FaceView(geo[i]);
             Arrays.fill(needFull, true);
         }
@@ -385,7 +412,7 @@ public final class BoxRuntime {
      * The header of a tile of this job: the base header plus (parallax correction on) the eye the job renders for, so that the
      * client's shader can follow the real camera between updates. {@code eye} is box-relative, like the job's eyes.
      */
-    private byte[] parallaxHeader(byte[] base, double[] eye) {
+    private byte[] parallaxHeader(byte[] base, double[] eye, ViewerState vs) {
         double k = plugin.cfg().parallax;
         if (base == null || k <= 0 || base.length < dev.glbbox.render.ControlBlock.TEXELS) return base;
         int disp = dev.glbbox.render.ControlBlock.nibbleOfPalette(base[3]);
@@ -398,7 +425,10 @@ public final class BoxRuntime {
         int uAxis = disp == 2 || disp == 3 ? 2 : 0;   // the face's right axis: x, or z on the west / east faces
         int vAxis = disp < 4 ? 1 : 2;                 // its down axis: y, or z on the top / bottom faces
         double[] ext = {data.sx, data.sy, data.sz};
-        int wu = axisWeight(eye[uAxis], ext[uAxis]), wv = axisWeight(eye[vAxis], ext[vAxis]);
+        double[] vel = {vs.vx, vs.vy, vs.vz};
+        double motion = plugin.cfg().parallaxEdgeMotion;
+        int wu = axisWeight(eye[uAxis], ext[uAxis], EdgeMotion.activation(motion, eye, vel, ext, disp, uAxis));
+        int wv = axisWeight(eye[vAxis], ext[vAxis], EdgeMotion.activation(motion, eye, vel, ext, disp, vAxis));
         return dev.glbbox.render.ControlBlock.extend(base, eye[0] + data.ix, eye[1] + data.iy, eye[2] + data.iz, Math.min(15, depth), wu, wv);
     }
 
@@ -407,12 +437,13 @@ public final class BoxRuntime {
      * Inside the box's range it is all of it; outside it falls smoothly to render.parallax-edge-min over render.parallax-edge-fade
      * blocks (all of it, always, when render.parallax-edge is off).
      */
-    private int axisWeight(double e, double size) {
+    private int axisWeight(double e, double size, double active) {
         RenderConfig cfg = plugin.cfg();
         if (!cfg.parallaxEdge) return 15;
         double out = Math.max(0.0, Math.max(-e, e - size));
         double t = Math.min(1.0, out / cfg.parallaxEdgeFade);
         double keep = cfg.parallaxEdgeMin + (1.0 - cfg.parallaxEdgeMin) * (1.0 - t * t * (3.0 - 2.0 * t));
+        keep = 1.0 - active * (1.0 - keep); // only as much of the weakening as the movement calls for (EdgeMotion)
         return (int) Math.round(keep * 15.0);
     }
 
@@ -787,6 +818,8 @@ public final class BoxRuntime {
         int waiting = 0; // frames of the target level that are wanted but not shown yet
         final int m = plugin.cfg().hideMargin * (lod == null ? 1 : lod.span); // margin counted in fine tiles
         final double pre = plugin.cfg().hidePreshow;
+        final boolean tight = plugin.cfg().hideTight;
+        final int idleLimit = plugin.cfg().hideIdleTicks;
         org.bukkit.Location el = p.getEyeLocation();
         boolean stale = false;
         for (FaceGeometry f : g) {
@@ -797,7 +830,10 @@ public final class BoxRuntime {
                     : f.dz > 0 ? el.getZ() - (data.iz + data.sz) : data.iz - el.getZ();
             double vOut = f.dx > 0 ? vs.vx : f.dx < 0 ? -vs.vx : f.dy > 0 ? vs.vy : f.dy < 0 ? -vs.vy : f.dz > 0 ? vs.vz : -vs.vz;
             // close to the plane, or about to cross it: clearly heading for it (> 0.3 blocks/s), within 1.5 blocks, and there within ~0.35 s
-            final boolean near = pre >= 0 && (outside > -pre || (vOut > 0.3 && outside > -1.5 && outside + vOut * 0.35 > 0));
+            final boolean heading = vOut > 0.3 && outside > -1.5 && outside + vOut * 0.35 > 0;
+            // TIGHT-HIDE: in front of the plane the face is drawn and its empty maps are known, so nothing is forced to stay;
+            // preshow only covers the side the viewer is about to come round from (behind the plane / about to cross it)
+            final boolean near = pre >= 0 && (tight ? (outside <= 0 && (outside > -pre || heading)) : (outside > -pre || heading));
             for (int r = 0; r < rows; r++) {
                 for (int c = 0; c < cols; c++) {
                     int idx = base + r * cols + c;
@@ -824,7 +860,7 @@ public final class BoxRuntime {
                         }
                         if (vs.hidden[idx]) waiting++;
                     } else if (!vs.hidden[idx]) {
-                        if (vs.idle[idx] < 20) vs.idle[idx]++;
+                        if (vs.idle[idx] < idleLimit) vs.idle[idx]++;
                         else if (budget > 0 && !vs.blankPending && e != null && e.isValid()) {
                             budget--;
                             counts[1]++;
@@ -1094,6 +1130,12 @@ public final class BoxRuntime {
         final int gen = generation;
         for (EyeSnap e : eyes) {
             ViewerState vs = e.vs;
+            if (Double.isNaN(vs.lastEx)) vs.turn = Double.NaN;
+            else {
+                double dt = e.lx * vs.lastLx + e.ly * vs.lastLy + e.lz * vs.lastLz;
+                double ang = Math.acos(Math.max(-1, Math.min(1, dt)));
+                vs.turn = Double.isNaN(vs.turn) ? ang : Math.max(ang, vs.turn * 0.8);
+            }
             vs.lastEx = e.ex; vs.lastEy = e.ey; vs.lastEz = e.ez;
             vs.lastLx = e.lx; vs.lastLy = e.ly; vs.lastLz = e.lz;
             vs.wantsRender = false;
@@ -1126,7 +1168,11 @@ public final class BoxRuntime {
             long p2 = System.nanoTime();
             phasePose = (p1 - p0) / 1e6f;
             phaseSoup = (p2 - p1) / 1e6f;
-            final double cone = Math.toRadians(plugin.cfg().coneDegrees);
+            final RenderConfig ccfg = plugin.cfg();
+            final double coneFar = Math.toRadians(ccfg.coneDegrees);
+            // CONE-NARROW (detached; off unless render.view-cone-narrow): narrow near cone + blanking tiles that stay outside it
+            final double coneNear = ccfg.coneNarrow ? Math.toRadians(ccfg.coneNearDegrees) : 0;
+            final int blankJobs = ccfg.coneNarrow && ccfg.coneNearDegrees > 0 ? ccfg.coneBlankJobs : 0; // blanking goes with the narrow cone
             final FaceGeometry[] gg = geo;
             final int[] fb = faceBase;
             List<ForkJoinTask<?>> faceTasks = new ArrayList<>();
@@ -1148,6 +1194,8 @@ public final class BoxRuntime {
                 // debug (quality mindist): one virtual eye for ALL faces, kept off the box, so faces seen together still join up
                 final double[] renderEye = dev.glbbox.render.EyeClamp.pushOut(new double[]{e.ex, e.ey, e.ez},
                         data.sx, data.sy, data.sz, data.minEyeDist);
+                final double cone = dev.glbbox.render.ViewCone.halfAngle(coneFar, coneNear, ccfg.coneNearDistance,
+                        dev.glbbox.render.ViewCone.distToBox(e.ex, e.ey, e.ez, data.sx, data.sy, data.sz), vs.turn);
                 final Lod lod = vs.lod; // level of detail for this viewer in this job (null = full resolution)
                 if (lod != null && vs.blankPending) {
                     for (int idx = 0; idx < vs.lastSent.length; idx++) {
@@ -1168,11 +1216,22 @@ public final class BoxRuntime {
                     if (!front) {
                         for (int tile = 0; tile < g.tiles(); tile++) {
                             int idx = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
-                            if (vs.lastSent[idx] != null) { Patch bp = prepareTile(vs, idx, null, parallaxHeader(lod == null ? controlPixels(idx) : lod.control[idx], renderEye)); if (bp != null) patches.add(bp); }
+                            if (vs.lastSent[idx] != null) { Patch bp = prepareTile(vs, idx, null, parallaxHeader(lod == null ? controlPixels(idx) : lod.control[idx], renderEye, vs)); if (bp != null) patches.add(bp); }
                         }
                         continue;
                     }
                     final boolean[] wanted = fv.visibleTiles(e.lx, e.ly, e.lz, cone);
+                    if (blankJobs > 0) { // tiles that stay out of the cone lose their picture, so their frames can be hidden
+                        for (int tile = 0; tile < g.tiles(); tile++) {
+                            int idx = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
+                            if (wanted != null && wanted[tile]) { vs.outJobs[idx] = 0; continue; }
+                            if (!vs.hasContent[idx]) continue;
+                            if (++vs.outJobs[idx] < blankJobs) continue;
+                            vs.outJobs[idx] = 0;
+                            Patch bp = prepareTile(vs, idx, null, parallaxHeader(lod == null ? controlPixels(idx) : lod.control[idx], renderEye, vs));
+                            if (bp != null) patches.add(bp);
+                        }
+                    }
                     if (wanted == null) continue;
                     for (boolean w : wanted) if (w) tileCount[0]++;
                     faceTasks.add(ForkJoinTask.adapt(() -> {
@@ -1184,7 +1243,7 @@ public final class BoxRuntime {
                                 for (int tile = 0; tile < g.tiles(); tile++) {
                                     if (!wanted[tile] || gen != generation) continue;
                                     int fi = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
-                                    Patch tp = prepareTile(vs, fi, out[tile], parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye));
+                                    Patch tp = prepareTile(vs, fi, out[tile], parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye, vs));
                                     if (tp != null) patches.add(tp);
                                 }
                                 return;
@@ -1205,7 +1264,7 @@ public final class BoxRuntime {
                                 byte[] d = tr.render(fv, tl, st.soup, rp);
                                 if (gen == generation) {
                                     int fi = lod == null ? fb[g.index] + tl : lod.fineIdx[fbv[g.index] + tl];
-                                    Patch tp = prepareTile(vs, fi, d, parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye));
+                                    Patch tp = prepareTile(vs, fi, d, parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye, vs));
                                     if (tp != null) patches.add(tp);
                                 }
                             }));
@@ -1253,6 +1312,13 @@ public final class BoxRuntime {
         }
     }
 
+    /** Number of non-transparent pixels of a tile picture, counted only up to {@code cap}. */
+    private static int opaquePixels(byte[] d, int cap) {
+        int n = 0;
+        for (byte b : d) if (b != 0 && ++n >= cap) break;
+        return n;
+    }
+
     /** Diff + immediate send (main-thread callers such as the debug pattern). */
     void handleTile(ViewerState vs, int idx, byte[] d) {
         Patch p = prepareTile(vs, idx, d);
@@ -1269,8 +1335,9 @@ public final class BoxRuntime {
 
     private Patch prepareTile(ViewerState vs, int idx, byte[] d, byte[] ctl) {
         if (vs.removed) return null;
-        vs.hasContent[idx] = d != null;
-        if (d != null) showNow(vs, idx);
+        final int minPx = plugin.cfg().hideMinPixels; // a map with fewer opaque pixels than this counts as empty (its frame may go)
+        vs.hasContent[idx] = d != null && (minPx <= 1 || opaquePixels(d, minPx) >= minPx);
+        if (vs.hasContent[idx]) showNow(vs, idx);
         d = withControl(d, ctl); // x4 upscale mode: the control block must survive every update, even of a clear tile
         byte[] last = vs.lastSent[idx];
         boolean full = vs.needFull[idx];
@@ -1500,7 +1567,7 @@ public final class BoxRuntime {
         l.add("world=" + data.worldName + " origin=" + data.ix + "," + data.iy + "," + data.iz + " size=" + data.sx + "x" + data.sy + "x" + data.sz
                 + " maps=" + data.mapCount() + " density=" + data.density + " (" + 128 * data.density + "px/block"
                 + (plugin.cfg().levelOf(data.density) > 0 ? ", lv" + plugin.cfg().levelOf(data.density) : "") + ") cube=" + data.material
-                + (dynamicMaxSpan() > 1 ? " dynamic=x" + data.dynamicMin * data.dynamicMin + "(far)..x" + data.density * data.density + "(near), far from " + String.format("%.1f", dynamicDistance()) + " blocks" + (data.dynamicDist > 0 ? "" : " (render.lod-step)") + (plugin.cfg().hideEmptyFrames ? "" : " [needs render.hide-empty-frames: inactive]") : ""));
+                + (dynamicActive() ? " dynamic=x" + data.dynamicMin * data.dynamicMin + "(far)..x" + data.density * data.density + "(near), far from " + String.format("%.1f", dynamicDistance()) + " blocks" + (data.dynamicDist > 0 ? "" : " (render.lod-step)") + (plugin.cfg().hideEmptyFrames ? "" : " [needs render.hide-empty-frames: inactive]") : ""));
         l.add("model=" + (data.model == null ? "(none)" : data.model)
                 + (currentModel != null ? " tris=" + currentModel.triCount + " verts=" + currentModel.vertexCount
                 + " anims=" + currentModel.anims.length : ""));

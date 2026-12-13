@@ -246,7 +246,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
     private void dynamic(CommandSender s, BoxRuntime b, String[] a) {
         BoxData d = b.data;
         if (a.length < 3) {
-            info(s, b.dynamicMaxSpan() > 1
+            info(s, b.dynamicActive()
                     ? "dynamic: ON  近く x" + d.density * d.density + " 〜 遠く x" + d.dynamicMin * d.dynamicMin + "  箱の表面から " + String.format("%.1f", b.dynamicDistance()) + " ブロック以上で遠くの画質"
                     + (d.dynamicDist > 0 ? "" : "(設定なし: opt lodstep から計算。dist <ブロック> で指定)")
                     : "dynamic: OFF  (使い方: /glbbox dynamic " + d.name + " <遠くの画質 例 x9>|off。近くの画質は、いまの x" + d.density * d.density + ")");
@@ -261,7 +261,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
             double blocks = a[3].equalsIgnoreCase("auto") ? 0 : Double.parseDouble(a[3]);
             if (blocks < 0 || a[3].equalsIgnoreCase("0")) blocks = 0;
             plugin.boxes().setDynamicDistance(b, blocks);
-            if (b.dynamicMaxSpan() <= 1) info(s, "この箱は、まだ dynamic ではありません。/glbbox dynamic " + d.name + " x9 で設定してください(距離は保存しました)。");
+            if (!b.dynamicActive()) info(s, "この箱は、まだ dynamic ではありません。/glbbox dynamic " + d.name + " x9 で設定してください(距離は保存しました)。");
             else ok(s, "箱 '" + d.name + "': 箱の表面から " + String.format("%.1f", b.dynamicDistance()) + " ブロック以上で、遠くの画質 x" + d.dynamicMin * d.dynamicMin + " にします。");
             return;
         }
@@ -673,6 +673,53 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     saveOpt("render.parallax-edge-fade", c.parallaxEdgeFade);
                     ok(s, "箱の外へ、何ブロック出たら、残す割合まで弱めるか: " + c.parallaxEdgeFade + " ブロック");
                 }
+                case "edgemotion" -> {
+                    c.parallaxEdgeMotion = a[2].equalsIgnoreCase("off") ? 0.0 : Math.max(0.0, Math.min(1.0, Double.parseDouble(a[2])));
+                    saveOpt("render.parallax-edge-motion", c.parallaxEdgeMotion);
+                    ok(s, "角から近づく / 遠ざかる動きのときだけ、視差補正を弱める: " + (c.parallaxEdgeMotion <= 0 ? "OFF(動きに関係なく、いつも弱める)" : "動きのうち、角に向かう / 離れる成分が " + c.parallaxEdgeMotion + " 以上で、全開"));
+                }
+                case "tight" -> {
+                    c.hideTight = a[2].equalsIgnoreCase("on") || a[2].equalsIgnoreCase("true");
+                    saveOpt("render.hide-tight", c.hideTight);
+                    ok(s, "正面側の面でも、空の地図の額縁を隠す(近づいても、preshow で全部残さない): " + (c.hideTight ? "ON" : "OFF(従来どおり。面の平面の手前 " + c.hidePreshow + " ブロック以内は、全部残す)"));
+                }
+                case "idle" -> {
+                    c.hideIdleTicks = Math.max(0, Math.min(600, Integer.parseInt(a[2])));
+                    saveOpt("render.hide-empty-idle-ticks", c.hideIdleTicks);
+                    ok(s, "空になってから、額縁を隠すまでの待ち: " + c.hideIdleTicks + " tick" + (c.hideIdleTicks == 0 ? "(すぐ隠す)" : ""));
+                }
+                case "minpx" -> {
+                    c.hideMinPixels = Math.max(1, Math.min(16384, Integer.parseInt(a[2])));
+                    saveOpt("render.hide-empty-min-pixels", c.hideMinPixels);
+                    ok(s, "不透明なピクセルがこれ未満の地図は、空とみなす: " + c.hideMinPixels + (c.hideMinPixels <= 1 ? "(1 つも映っていない地図だけが、空)" : " ピクセル(数点の絵は、消えます)"));
+                }
+                case "conenarrow" -> {
+                    c.coneNarrow = a[2].equalsIgnoreCase("on") || a[2].equalsIgnoreCase("true");
+                    saveOpt("render.view-cone-narrow", c.coneNarrow);
+                    ok(s, "近いときに円錐を絞る機能(切り離し中。conenear / conedist / coneblank が効く): " + (c.coneNarrow ? "ON" : "OFF"));
+                }
+                case "cone" -> {
+                    c.coneDegrees = Math.max(30, Math.min(180, Double.parseDouble(a[2])));
+                    saveOpt("render.view-cone-degrees", c.coneDegrees);
+                    ok(s, "視野の円錐の半角(離れているとき): " + c.coneDegrees + "°(この外のタイルは描きません)");
+                }
+                case "conenear" -> {
+                    c.coneNearDegrees = a[2].equalsIgnoreCase("off") ? 0.0 : Math.max(0.0, Math.min(180, Double.parseDouble(a[2])));
+                    saveOpt("render.view-cone-near-degrees", c.coneNearDegrees);
+                    ok(s, "箱に近いときの、円錐の半角: " + (c.coneNearDegrees <= 0 ? "OFF(近くても広いまま。円錐の外のタイルを空にする処理も止まります)"
+                            : c.coneNearDegrees + "°(画面の端が欠けるなら 75〜85 に上げる)"));
+                }
+                case "conedist" -> {
+                    c.coneNearDistance = Math.max(0.0, Math.min(32.0, Double.parseDouble(a[2])));
+                    saveOpt("render.view-cone-near-distance", c.coneNearDistance);
+                    ok(s, "箱から何ブロック以内で、近いときの円錐を使うか: " + c.coneNearDistance + " ブロック(その 2 倍の距離で、広い方へ戻る)");
+                }
+                case "coneblank" -> {
+                    c.coneBlankJobs = a[2].equalsIgnoreCase("off") ? 0 : Math.max(0, Math.min(200, Integer.parseInt(a[2])));
+                    saveOpt("render.view-cone-blank-jobs", c.coneBlankJobs);
+                    ok(s, "円錐の外に何回続けて出たら、タイルを空にして額縁を隠すか: " + (c.coneBlankJobs <= 0 ? "OFF(絵を残す)" : c.coneBlankJobs + " 回")
+                            + "  ※ 近いときの円錐(conenear)が ON のときだけ働きます");
+                }
                 case "parallax" -> {
                     c.parallax = a[2].equalsIgnoreCase("off") ? 0.0 : a[2].equalsIgnoreCase("on") ? 1.0 : Math.max(0.0, Math.min(3.0, Double.parseDouble(a[2])));
                     saveOpt("render.parallax", c.parallax);
@@ -708,12 +755,17 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                 }
                 case "reset" -> {
                     c.gpuDuty = 0; saveOpt("render.gpu-duty", 0);
+                    c.hideTight = true; c.hideIdleTicks = 20; c.hideMinPixels = 1; c.coneNarrow = false;
+                    saveOpt("render.hide-tight", true); saveOpt("render.hide-empty-idle-ticks", 20); saveOpt("render.hide-empty-min-pixels", 1); saveOpt("render.view-cone-narrow", false);
+                    c.coneDegrees = 105; c.coneNearDegrees = 70; c.coneNearDistance = 1.5; c.coneBlankJobs = 8;
+                    saveOpt("render.view-cone-degrees", 105); saveOpt("render.view-cone-near-degrees", 70);
+                    saveOpt("render.view-cone-near-distance", 1.5); saveOpt("render.view-cone-blank-jobs", 8);
                     c.adaptiveRate = false; saveOpt("render.adaptive-rate", false);
                     c.minChange = 0; saveOpt("render.min-changed-pixels", 0);
                     c.hideByItem = false; saveOpt("render.hide-mode", "entity");
                     c.lodEnabled = false; saveOpt("render.lod", false);
                     c.lodStep = 1.5; saveOpt("render.lod-step", 1.5);
-                    c.hideEmptyFrames = false; c.hideMargin = 3; c.hidePreshow = 0.75; c.toggleBudget = 300; c.tileBudget = 0; c.bundleUpdates = false; c.parallax = 0.0; saveOpt("render.parallax", 0.0); c.parallaxEdge = true; c.parallaxEdgeMin = 0.0; c.parallaxEdgeFade = 0.5; saveOpt("render.parallax-edge", true); saveOpt("render.parallax-edge-min", 0.0); saveOpt("render.parallax-edge-fade", 0.5); c.clientLagLimit = 0.0; c.maxInflightKb = 4096;
+                    c.hideEmptyFrames = false; c.hideMargin = 3; c.hidePreshow = 0.75; c.toggleBudget = 300; c.tileBudget = 0; c.bundleUpdates = false; c.parallax = 0.0; saveOpt("render.parallax", 0.0); c.parallaxEdge = true; c.parallaxEdgeMin = 0.0; c.parallaxEdgeFade = 0.5; c.parallaxEdgeMotion = 0.0; saveOpt("render.parallax-edge-motion", 0.0); saveOpt("render.parallax-edge", true); saveOpt("render.parallax-edge-min", 0.0); saveOpt("render.parallax-edge-fade", 0.5); c.clientLagLimit = 0.0; c.maxInflightKb = 4096;
                     saveOpt("render.max-inflight-kb", 4096);
                     saveOpt("render.bundle-updates", false);
                     saveOpt("render.client-lag-limit", 0.0);
@@ -733,6 +785,14 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     info(s, " inflight  : " + (c.maxInflightKb <= 0 ? "OFF" : c.maxInflightKb + " KB") + "   送信待ちの地図データがこれを超えたら、流れるまで更新を止める(送りすぎで切断されるのを防ぐ)   (opt inflight <KB|off>)");
                     info(s, " lag       : " + (c.clientLagLimit <= 0 ? "OFF" : c.clientLagLimit + " ms") + "   クライアントがこれ以上遅れたら、追いつくまで更新を止める(遅れてから超高速で追いつくのを防ぐ)   (opt lag <ms|off>)");
                     info(s, " edge      : " + (c.parallaxEdge ? "ON  (残す割合 " + c.parallaxEdgeMin + "、" + c.parallaxEdgeFade + " ブロックで)" : "OFF") + "   角や境目で、隣の面が見える方向の視差補正を弱めて、継ぎ目の隙間を防ぐ   (opt edge on|off, opt edgemin <0-1>, opt edgefade <ブロック>)");
+                    info(s, " edgemotion: " + (c.parallaxEdgeMotion <= 0 ? "OFF (いつも弱める)" : c.parallaxEdgeMotion + " (角に向かう / 離れる動きの割合がこれ以上で、全開)") + "   (opt edgemotion <0-1|off>)");
+                    info(s, " cone      : " + c.coneDegrees + "°   視野の円錐の半角(離れているとき)。この外のタイルは描かない   (opt cone <30-180>)");
+                    info(s, " tight     : " + (c.hideTight ? "ON" : "OFF") + "   正面側の面でも、空の地図の額縁を隠す(近づいても全部は残さない)。余白は margin   (opt tight on|off)");
+                    info(s, " idle      : " + c.hideIdleTicks + " tick   空になってから、額縁を隠すまでの待ち   (opt idle <tick>)");
+                    info(s, " minpx     : " + c.hideMinPixels + "   不透明なピクセルがこれ未満の地図は、空とみなす(1 = 完全に空のものだけ)   (opt minpx <n>)");
+                    info(s, " conenarrow: " + (c.coneNarrow ? "ON" : "OFF(切り離し中)") + "   近いときに円錐を絞って、外のタイルを空にする機能の、本体スイッチ   (opt conenarrow on|off)");
+                    info(s, " conenear  : " + (c.coneNearDegrees <= 0 ? "OFF" : c.coneNearDegrees + "°、" + c.coneNearDistance + " ブロック以内") + "   箱に近いときは、円錐を絞って、額縁と描画を減らす(端が欠けるなら上げる)   (opt conenear <度|off>, opt conedist <ブロック>)");
+                    info(s, " coneblank : " + (c.coneBlankJobs <= 0 ? "OFF" : c.coneBlankJobs + " 回") + "   円錐の外に続けて出たタイルを空にして、額縁を隠す回数   (opt coneblank <回|off>)");
                     info(s, " parallax  : " + (c.parallax <= 0 ? "OFF" : "ON  (奥行きの係数 " + c.parallax + ")") + "   更新の間も、地図をクライアントで実際のカメラへ寄せる(追従の揺れを減らす)。パックの更新が必要   (opt parallax on|off|<0-3>)");
                     info(s, " hidemode  : " + (c.hideByItem ? "item" : "entity") + "   額縁の隠し方(item = 空アイテムを送る。再表示が軽い)   (opt hidemode item|entity)");
                     info(s, " margin    : " + c.hideMargin + "   絵のある所の周り何タイルの額縁を残すか   (opt margin <0-8>)");
@@ -1069,7 +1129,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
         String sub = a[0].toLowerCase(Locale.ROOT);
         if (a.length == 2 && NEEDS_BOX.contains(sub)) return filter(plugin.boxes().names(), a[1]);
         if (a.length == 2 && sub.equals("render")) return filter(List.of("cpu", "gpu", "status", "budget"), a[1]);
-        if (a.length == 2 && sub.equals("opt")) return filter(List.of("status", "hide", "lod", "lodstep", "parallax", "edge", "edgemin", "edgefade", "bundle", "inflight", "lag", "hidemode", "margin", "preshow", "toggles", "tiles", "gpuduty", "adapt", "minchange", "reset"), a[1]);
+        if (a.length == 2 && sub.equals("opt")) return filter(List.of("status", "hide", "lod", "lodstep", "parallax", "edge", "edgemin", "edgefade", "edgemotion", "tight", "idle", "minpx", "conenarrow", "cone", "conenear", "conedist", "coneblank", "bundle", "inflight", "lag", "hidemode", "margin", "preshow", "toggles", "tiles", "gpuduty", "adapt", "minchange", "reset"), a[1]);
         if (a.length == 3 && sub.equals("opt") && a[1].equalsIgnoreCase("hidemode")) return filter(List.of("item", "entity"), a[2]);
         if (a.length == 3 && sub.equals("opt") && (a[1].equalsIgnoreCase("hide") || a[1].equalsIgnoreCase("adapt") || a[1].equalsIgnoreCase("lod") || a[1].equalsIgnoreCase("parallax") || a[1].equalsIgnoreCase("edge") || a[1].equalsIgnoreCase("bundle"))) return filter(List.of("on", "off"), a[2]);
         if (sub.equals("create") && a.length >= 3) {

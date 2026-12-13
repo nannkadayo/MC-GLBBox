@@ -23,6 +23,24 @@ render:
   view-distance: 30
   # Maps outside this cone (half angle, degrees) around the player's view direction are not re-rendered.
   view-cone-degrees: 105
+  # TIGHT-HIDE: hide the frames of empty maps on the faces the viewer is in front of, however close (needs
+  # hide-empty-frames). Without it, hide-preshow-distance keeps every frame of a face within that distance of its plane.
+  # Padding around the maps that have a picture: hide-empty-margin (maps). Wait before hiding: hide-empty-idle-ticks.
+  # A map with fewer opaque pixels than hide-empty-min-pixels counts as empty (1 = only completely empty maps).
+  hide-tight: true
+  hide-empty-idle-ticks: 20
+  hide-empty-min-pixels: 1
+  # CONE-NARROW (detached, off by default): turn on to use the three settings below.
+  view-cone-narrow: false
+  # Close to a box the cone above covers far more of its face than fits on screen (at 0.5 blocks away the screen shows
+  # only 1-2 blocks), so up to view-cone-near-distance blocks from the box the narrower half angle below is used, widening
+  # back to the wide one at twice that distance. A fast turn of the view widens it further. Set the angle to 0 to turn
+  # this off. A narrower cone than your FOV leaves the screen edge blank: wide / ultrawide screens need ~75-85.
+  view-cone-near-degrees: 70
+  view-cone-near-distance: 1.5
+  # A tile that stays outside the cone for this many render jobs is blanked, so its (now useless) item frame gets hidden
+  # (needs hide-empty-frames). 0 = keep the stale picture and the frame. Turning back to a blanked tile shows it a moment late.
+  view-cone-blank-jobs: 8
   # Supersampling per axis (1-4). 2 = 4 samples per map pixel. Higher = smoother edges/textures, slower.
   supersampling: 2
   # While the viewer moves faster than motion-speed (blocks/s), render with at most this many samples per axis
@@ -102,6 +120,9 @@ lighting:
 # When the eye is outside the box along an axis the neighbouring face is visible: the sliding along that axis is scaled down, smoothly over
 # parallax-edge-fade blocks outside the box, to parallax-edge-min of its size (0 = switched off, 1 = no reduction).
 # /glbbox opt edge on|off, /glbbox opt edgemin <0-1>, /glbbox opt edgefade <blocks>
+# render.parallax-edge-motion (default 0 = always): the weakening applies in proportion to how much of the camera's velocity is toward or away
+# from the corner (perpendicular to the edge line); moving along or around the corner keeps the full correction. Value = the share of velocity
+# from which it is fully on (e.g. 0.6). /glbbox opt edgemotion <0-1|off>
 # render.bundle-updates (default false): send all the maps of one render job to a viewer as ONE bundle packet. The client then applies them
 # in the same game task, so no frame shows part of a job updated and the rest not (tiles that are late / missing for a moment). /glbbox opt bundle on|off
 # render.max-inflight-kb (default 4096, 0 = off): no new render job for a viewer while this much map data is queued for its connection and not yet flushed

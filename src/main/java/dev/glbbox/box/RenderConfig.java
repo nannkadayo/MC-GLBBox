@@ -48,6 +48,11 @@ public final class RenderConfig {
     /** Blocks outside the box over which the sliding fades from full to {@link #parallaxEdgeMin}. */
     public volatile double parallaxEdgeFade = 0.5;
     /**
+     * The weakening applies in proportion to how much of the camera's velocity is toward or away from the corner (see EdgeMotion):
+     * the share from which it is fully on. 0 = always on, whatever the movement.
+     */
+    public volatile double parallaxEdgeMotion = 0.0;
+    /**
      * Send all the maps of one render job to a viewer as one bundle packet: the client applies them in one go, so a frame never
      * shows some tiles of a job updated and the rest not (tearing: "a part is missing / late for a moment").
      */
@@ -83,6 +88,23 @@ public final class RenderConfig {
     public volatile double hidePreshow = 0.75;
     public double viewDistance = 30;
     public double coneDegrees = 105;
+    /**
+     * TIGHT-HIDE: frames of a face the viewer is in front of are hidden when their map is empty, however close the viewer is
+     * (without it, preshow keeps every frame of a face within {@link #hidePreshow} blocks of its plane, in front or behind).
+     */
+    public volatile boolean hideTight = true;
+    /** Ticks a frame must stay unneeded before it is hidden (0 = at once). */
+    public volatile int hideIdleTicks = 20;
+    /** A map with fewer opaque pixels than this counts as empty (1 = only a map with nothing at all in it is empty). */
+    public volatile int hideMinPixels = 1;
+    /** CONE-NARROW (detached, off by default): master switch of the narrow near cone and of blanking tiles outside the cone. */
+    public boolean coneNarrow = false;
+    /** Narrow cone (half angle) used close to a box, see {@link dev.glbbox.render.ViewCone}; 0 = off. */
+    public double coneNearDegrees = 70;
+    /** Blocks from the box up to which the narrow cone is used (back to the wide one at twice that). */
+    public double coneNearDistance = 1.5;
+    /** Render jobs a tile may stay outside the cone before it is blanked (so its frame can go); 0 = never blank. */
+    public int coneBlankJobs = 8;
     public int supersampling = 2;
     public float edgeThreshold = 0.5f;
     public float mipBias = 0f;
@@ -150,6 +172,7 @@ public final class RenderConfig {
             r.parallaxEdge = rs.getBoolean("parallax-edge", true);
             r.parallaxEdgeMin = Math.max(0.0, Math.min(1.0, rs.getDouble("parallax-edge-min", 0.0)));
             r.parallaxEdgeFade = Math.max(0.05, Math.min(5.0, rs.getDouble("parallax-edge-fade", 0.5)));
+            r.parallaxEdgeMotion = Math.max(0.0, Math.min(1.0, rs.getDouble("parallax-edge-motion", 0.0)));
             r.bundleUpdates = rs.getBoolean("bundle-updates", false);
             r.clientLagLimit = Math.max(0.0, rs.getDouble("client-lag-limit", 0.0));
             r.maxInflightKb = Math.max(0, rs.getInt("max-inflight-kb", 4096));
@@ -163,6 +186,13 @@ public final class RenderConfig {
             r.hidePreshow = Math.min(32, rs.getDouble("hide-preshow-distance", 0.75)); // negative = off
             r.viewDistance = Math.max(4, rs.getDouble("view-distance", 30));
             r.coneDegrees = Math.max(30, Math.min(180, rs.getDouble("view-cone-degrees", 105)));
+            r.hideTight = rs.getBoolean("hide-tight", true);
+            r.hideIdleTicks = clampI(rs.getInt("hide-empty-idle-ticks", 20), 0, 600);
+            r.hideMinPixels = clampI(rs.getInt("hide-empty-min-pixels", 1), 1, 16384);
+            r.coneNarrow = rs.getBoolean("view-cone-narrow", false);
+            r.coneNearDegrees = Math.max(0, Math.min(180, rs.getDouble("view-cone-near-degrees", 70)));
+            r.coneNearDistance = Math.max(0, Math.min(32, rs.getDouble("view-cone-near-distance", 1.5)));
+            r.coneBlankJobs = clampI(rs.getInt("view-cone-blank-jobs", 8), 0, 200);
             r.supersampling = clampI(rs.getInt("supersampling", 2), 1, 4);
             r.edgeThreshold = (float) Math.max(0.05, Math.min(1.0, rs.getDouble("edge-threshold", 0.5)));
             r.mipBias = (float) rs.getDouble("mip-bias", 0.0);

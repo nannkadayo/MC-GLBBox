@@ -160,9 +160,9 @@ public final class BoxManager {
 
     /** Dynamic quality needs the far density to be a proper divisor of the near one (x36 = 6 and x9 = 3, not x36 and x16). */
     public static void checkDynamic(int near, int far) {
-        if (far < 1 || far >= near || near % far != 0) {
-            throw new IllegalArgumentException("dynamic の 2 つの画質は、近い方の 1 ブロックあたりの枚数(例 x36 = 6x6)が、遠い方(例 x9 = 3x3)で割り切れる組み合わせにしてください。"
-                    + "使える例: x9 と x36(6÷3)、x4 と x16(4÷2)、x4 と x36(6÷2)、x9 と x81(9÷3)、x25 と x100(10÷5)");
+        if (!MixedLod.validPair(near, far)) { // MIXED-LOD: without it, the far density must divide the near one
+            throw new IllegalArgumentException("dynamic の 2 つの画質は、遠い方が、近い方より粗くなる組み合わせにしてください"
+                    + (MixedLod.ENABLED ? "(例: x9 と x25、x9 と x36、x16 と x121)" : "。さらに、近い方の 1 ブロックあたりの枚数(例 x36 = 6x6)が、遠い方(例 x9 = 3x3)で割り切れる必要があります"));
         }
     }
 
@@ -254,7 +254,7 @@ public final class BoxManager {
         int[] old = d.mapIds;
         d.sx = nsx; d.sy = nsy; d.sz = nsz;
         d.density = nk;
-        if (d.dynamicMin >= nk || d.dynamicMin > 0 && nk % d.dynamicMin != 0) d.dynamicMin = 0; // no longer a valid pair
+        if (d.dynamicMin > 0 && !MixedLod.validPair(nk, d.dynamicMin)) d.dynamicMin = 0; // no longer a valid pair
         d.ix = nix; d.iz = niz;
         d.mapIds = BoxData.newIds(d.mapCount());
         System.arraycopy(old, 0, d.mapIds, 0, Math.min(old.length, d.mapIds.length));
