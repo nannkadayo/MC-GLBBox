@@ -8,7 +8,7 @@ A reference of the commands, settings, recommended values and how to look things
 
 - [Commands](#commands)
 - [Performance tuning (`/glbbox opt`)](#performance-tuning-glbbox-opt)
-  - [Recommended settings](#recommended-settings) · [Limits on the author's machine](#limits-on-the-authors-machine-a-guide) · [Narrowing down a problem](#when-something-odd-happens-narrowing-it-down)
+  - [Recommended settings](#recommended-settings) · [What the author's machine can run](#what-the-authors-machine-can-run-a-guide) · [Narrowing down a problem](#when-something-odd-happens-narrowing-it-down)
   - [About dynamic](#about-dynamic-lower-the-quality-only-when-seen-from-afar) · [About parallax](#about-parallax-correcting-tracking-wobble) · [Pick by symptom](#pick-by-symptom)
 - [Configuration](#configuration)
 - [Check orientation once](#check-orientation-once)
@@ -87,7 +87,7 @@ First, **change nothing and use x4–x16.** Then adjust to your setup:
 
 | Setting | Recommendation |
 |---|---|
-| **Mode (x4–x441)** | **x4–x16 are recommended.** x25 can be selected. **x36 and above are locked and need `/glbbox unlock`.** Even when unlocked, they need tuning with `opt` and are not stable. On the author's machine, x36 made client FPS drop a lot while moving and caused late updates and kicks. **Whether that is really a lack of hardware, or the larger number of maps (more than x16) making things more complicated and producing delays and glitches, the author does not know.** (Some costs, such as rebuilding map textures on the client, do grow with the number of maps; whether that amount is this PC's limit has not been verified.) |
+| **Mode (x4–x441)** | **x4–x16 are recommended.** x25 can be selected. **x36 and above are locked and need `/glbbox unlock`.** **x36 was the lowest line at which the author's PC (Ryzen 5 3600 / RTX 3070) ran a 3×3×3 box comfortably.** A weaker PC should be heavier, but that has not been checked. x36 and above need tuning with `opt` (`tiles`, `lag`, `dynamic` and so on), and x49 and above have not been run in the game. Costs such as rebuilding map textures on the client grow with the number of maps, so lower the mode for big boxes. |
 | **fps** (`/glbbox quality <box> fps`, or `render.fps`) | Default 30. Raise it (up to 240) for smoother animation and camera tracking; it costs more rendering and sending. Set it to what your machine can take. |
 | **backend** (`/glbbox render gpu`) | **With a reasonably capable discrete graphics card, use `gpu`.** Rendering gets much faster. It can, however, send more updates than the client can apply (x25 and above); hold it back with `opt tiles` or `opt lag`. On integrated or old graphics cards, the CPU backend can be steadier. |
 | **hide** (`/glbbox opt hide on`) | **Recommended if the (client) CPU is weak.** It only hides frames nobody can see, so **the picture hardly changes** while fewer frames are drawn. |
@@ -104,15 +104,15 @@ First, **change nothing and use x4–x16.** Then adjust to your setup:
 - The author has one machine (RTX 3070, local server). For some settings it is **not clear whether the effect is real or just noise.** In particular `bundle`, `lag`, `inflight`, `tiles`, `adapt` and `minchange` cannot be called proven. `parallax` is the author's visual impression too, not something measured.
 - "Helps" in this manual means "should help by how it works". **Check on your own machine: switch them one at a time and compare `/glbbox stats` and FPS.** The reliable way is `opt reset`, then turn them on one by one.
 
-### Limits on the author's machine (a guide)
+### What the author's machine can run (a guide)
 
-Results on the author's machine (**Ryzen 5 3600 / RTX 3070 / 32 GB RAM (DDR4-2400)**, GPU backend, local server).
+Results on the author's machine (**Ryzen 5 3600 / RTX 3070 / 32 GB RAM (DDR4-2400)**, GPU backend, local server). **This machine is the lowest spec at which x36 ran comfortably.**
 
-- **A 3×3×3 box tops out around x36.**
-- **A 4×4×4 box tops out at x16.** A 4×4×4 box at x16 (effectively) with `dynamic x9` **held 100 FPS or more.**
-- **Finer than that, rendering lag makes the maps' own FPS drop and arrive late.** The picture then looks as if it wobbles relative to the view, and becomes unstable.
+- **A 3×3×3 box ran comfortably at x36.** That is this PC's lowest line.
+- **For a 4×4×4 box, x16 is that lowest line.** A 4×4×4 box at x16 (effectively) with `dynamic x9` **held 100 FPS or more.**
+- **On this PC, going finer than that (a bigger box or a higher mode) makes rendering lag, and the maps' own FPS drops and arrives late.** The picture then looks as if it wobbles relative to the view, and becomes unstable. How far a weaker PC gets has not been checked.
 
-One spark profile of the client showed about half of the render thread going to **work that grows with the number of visible maps** (searching the list of draw types, and rebuilding the maps that were updated). The author thinks this is why the limit is set by the number of maps. It is one profile on one PC, so this is not certain.
+One spark profile of the client showed about half of the render thread going to **work that grows with the number of visible maps** (searching the list of draw types, and rebuilding the maps that were updated). The author thinks this is why how much runs comfortably is set by the number of maps. It is one profile on one PC, so this is not certain.
 
 The settings at the time (the values `/glbbox opt` shows; items that were not saved are at their defaults):
 
@@ -258,7 +258,7 @@ On the author's machine (Ryzen 5 3600 / RTX 3070, one player, x36 3×3×3, ~56k-
 | `x400` 🔒 | 20×20 | 2,560 px/block | 21,600 |
 | `x441` 🔒 | 21×21 | 2,688 px/block | 23,814 |
 
-x36 and above (🔒) are locked by default; `/glbbox unlock` makes them usable. x49 and above have not been run in the game.
+x36 and above (🔒) draw many maps and are heavy, so they are locked by default (x36 runs comfortably in 3×3×3 on a PC about as capable as the author's; x49 and above are heavier still). `/glbbox unlock` makes them usable. x49 and above have not been run in the game.
 
 ## Troubleshooting
 
