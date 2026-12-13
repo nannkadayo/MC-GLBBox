@@ -250,6 +250,19 @@ python tools/mmd2glb.py model.pmx motion.vmd out.glb --seconds 20 --start 5 --fp
 - 作者の環境は、1 台(RTX 3070、ローカルのサーバー)だけです。効果が出ているのか、**単なる誤差やゆらぎなのか、はっきり分かっていない設定**があります。特に、`bundle`、`lag`、`inflight`、`tiles`、`adapt`、`minchange` は、効いたと言い切れません。`parallax` も、作者の見た目の感想で、数値で確かめたものではありません。
 - 「効く」と書いてあるのは、仕組みから期待できる、という意味です。**自分の環境で、1 つずつ切り替えて、`/glbbox stats` や FPS を比べて**、確かめてください。切り分けには、`opt reset` で基準に戻してから、1 つずつ ON にする方法が確実です。
 
+### 原因の分からない不具合が出たら(切り分けのすすめ)
+
+**原因の分からない不具合(絵が欠ける、ずれる、額縁が消える、重い、など)が出たときは、軽量化の設定を、1 つずつ切って、切り分けることをおすすめします。** そのために、軽量化の機能は、**すべて、コマンドで ON / OFF できる**ようにしてあります(再起動は要りません)。
+
+1. `/glbbox opt` で、いまの設定を確かめます。
+2. 疑わしいものを、**1 つだけ**切って、症状が消えるか見ます。消えたら、それが原因です。消えなければ、元に戻して、次を切ります。
+   - `opt hide off` / `opt tight off` / `opt lod off` / `opt parallax off` / `opt edge off` / `opt edgemotion off` / `opt conenarrow off`
+   - `opt bundle off` / `opt adapt off` / `opt lag off` / `opt inflight off` / `opt tiles off` / `opt minchange 0` / `opt gpuduty off` / `opt preshow off` / `opt hidemode entity`
+   - 箱ごとの `dynamic` は、`/glbbox dynamic <名前> off`
+3. 全部まとめて基準に戻すなら、`opt reset` です(描画の CPU / GPU は、戻りません)。そこから、1 つずつ ON にして、どれで症状が出るかを探します。
+
+原因が分かったら、その設定を OFF にしたまま使うか、`opt margin` / `opt idle` / `opt minpx` のような、値で調整する設定は、値をゆるめてください。再現する手順を添えて報告してもらえると、助かります。
+
 ### dynamic について(遠くから見るときだけ、画質を下げる)
 
 **dynamic の箱は、近づくと画質が上がり、離れると画質が下がります。** ふつうの箱は、どこから見ても、同じ画質で、同じ数の地図を送ります。x36 の箱は、**離れて、全体が視界に入っているときに重く、近づくと(見える範囲が減るので)軽くなる**ことがあります。その場合、遠くでは、細かさが、画面のピクセルに、ほとんど見えません。そこで、遠くから見たときだけ、画質を下げます。

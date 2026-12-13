@@ -236,6 +236,19 @@ First, **change nothing and use x4–x16.** Then adjust to your setup:
 - The author has one machine (RTX 3070, local server). For some settings it is **not clear whether the effect is real or just noise.** In particular `bundle`, `lag`, `inflight`, `tiles`, `adapt` and `minchange` cannot be called proven. `parallax` is the author's visual impression too, not something measured.
 - "Helps" in this manual means "should help by how it works". **Check on your own machine: switch them one at a time and compare `/glbbox stats` and FPS.** The reliable way is `opt reset`, then turn them on one by one.
 
+### When something odd happens (narrowing it down)
+
+**If something odd happens and you do not know why (a picture missing or shifted, frames vanishing, heaviness…), we recommend switching the lightening settings off one at a time to narrow it down.** That is why **every one of them can be switched on and off by command** (no restart needed).
+
+1. Check the current settings with `/glbbox opt`.
+2. Switch off **one** suspect and see whether the symptom goes. If it does, that is the cause. If not, put it back and switch off the next:
+   - `opt hide off` / `opt tight off` / `opt lod off` / `opt parallax off` / `opt edge off` / `opt edgemotion off` / `opt conenarrow off`
+   - `opt bundle off` / `opt adapt off` / `opt lag off` / `opt inflight off` / `opt tiles off` / `opt minchange 0` / `opt gpuduty off` / `opt preshow off` / `opt hidemode entity`
+   - per box, `dynamic`: `/glbbox dynamic <name> off`
+3. To go back to the baseline in one go, use `opt reset` (the CPU/GPU choice is not reset). Then turn them on one by one to find which one brings the symptom.
+
+Once you know the cause, leave that setting off, or ease the ones that take a value (`opt margin` / `opt idle` / `opt minpx`). A report with the steps to reproduce helps a lot.
+
 ### About dynamic (lower the quality only when seen from afar)
 
 **A dynamic box gets sharper as you come close and coarser as you move away.** An ordinary box sends the same quality and the same number of maps from anywhere. A box at x36 can be **heavy when you stand back and all of it is in view, and lighter when you come close** (less of it is in view). In that case the fine detail is hardly visible in screen pixels from afar anyway, so dynamic lowers the quality only when seen from afar.
