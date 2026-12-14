@@ -63,7 +63,7 @@ def nibble_of(c):
     for i, r in enumerate(REF):
         if all(abs(c[k] - r[k]) < 0.012 for k in range(3)): return i
     return -1
-def parallax_shift(block_centre, disp, texels, cam_off, at):
+def parallax_shift(block_centre, vtx, disp, texels, cam_off, at):
     """Port of parallaxShift() in text.vsh: None = no (valid) extension."""
     if len(texels) < at + 11: return None
     e = []
@@ -82,15 +82,22 @@ def parallax_shift(block_centre, disp, texels, cam_off, at):
     d = [x - math.floor(x + 0.5) for x in d]
     dist = MAP_REACH - sum(block_centre[i] * DIR[disp][i] for i in range(3))
     if dist <= 0.02: return [0.0, 0.0, 0.0]
-    k = depth / (dist + depth)
-    du = sum(d[i] * U[disp][i] for i in range(3)); dv = sum(d[i] * V[disp][i] for i in range(3))
     def smooth(x):
         t = min(max((x - 0.3) / 0.15, 0.0), 1.0)
         return t * t * (3.0 - 2.0 * t)
-    du *= (1.0 - smooth(abs(du))) * (e[8] / 15.0); dv *= (1.0 - smooth(abs(dv))) * (e[9] / 15.0)
-    sh = [(du * U[disp][i] + dv * V[disp][i]) * k for i in range(3)]
+    du = sum(d[i] * U[disp][i] for i in range(3)); dv = sum(d[i] * V[disp][i] for i in range(3)); dn = sum(d[i] * DIR[disp][i] for i in range(3))
+    du *= 1.0 - smooth(abs(du)); dv *= 1.0 - smooth(abs(dv)); dn *= 1.0 - smooth(abs(dn))
+    h1 = dist
+    h0 = h1 - dn
+    if h0 < 0.05: h0 = h1
+    a_ = h1 * (h0 + depth) / (h0 * (h1 + depth))
+    k0 = depth / (h0 + depth)
+    x0u = sum(vtx[i] * U[disp][i] for i in range(3)); x0v = sum(vtx[i] * V[disp][i] for i in range(3))
+    su = (a_ * (x0u + du * k0) - x0u) * (e[8] / 15.0)
+    sv = (a_ * (x0v + dv * k0) - x0v) * (e[9] / 15.0)
+    sh = [su * U[disp][i] + sv * V[disp][i] for i in range(3)]
     ln = math.sqrt(sum(x * x for x in sh))
-    if ln > 0.35: sh = [x * 0.35 / ln for x in sh]
+    if ln > 0.6: sh = [x * 0.6 / ln for x in sh]
     return sh
 
 def shader_offset(pos, color, uv, cam_off, texels):
@@ -119,7 +126,7 @@ def shader_offset(pos, color, uv, cam_off, texels):
     tgt = [-DIR[disp][i] * MAP_REACH + U[disp][i] * ((gi + 0.5 * span) * inv - 0.5) + V[disp][i] * ((gj + 0.5 * span) * inv - 0.5)
            + (U[disp][i] * (uv[0] - 0.5) + V[disp][i] * (uv[1] - 0.5)) * inv * span for i in range(3)]
     off = [tgt[i] - cur[i] for i in range(3)]
-    sh = parallax_shift([pos[i] - cur[i] for i in range(3)], disp, texels, cam_off, hl)
+    sh = parallax_shift([pos[i] - cur[i] for i in range(3)], [pos[i] + off[i] for i in range(3)], disp, texels, cam_off, hl)
     if sh is not None: off = [off[i] + sh[i] for i in range(3)]
     return off
 
@@ -242,11 +249,63 @@ for trial in range(600):
     got = [sum(quad[v][i] - base_quad[v][i] for v in range(4)) / 4 for i in range(3)]
     err = max(abs(got[i] - want[i]) for i in range(3))
     assert err < 0.004, ("parallax shift differs from the window geometry", NAMES[disp], got, want, err)
-    for v in range(4):                                                              # rigid: all four corners move alike
+    for v in range(4):                                                              # (nearly) rigid: the stored eye is rounded to 1/256, which leaves a few mm of scaling
         d = [quad[v][i] - base_quad[v][i] for i in range(3)]
-        assert max(abs(d[i] - got[i]) for i in range(3)) < 1e-5
+        assert max(abs(d[i] - got[i]) for i in range(3)) < 3e-3
     pchecked += 1
 print("parallax extension verified against window ray-casting: %d random cases (shift error < 4 mm)" % pchecked)
+
+# ---- the same when the camera also moved towards / away from the plane (the picture then has to scale) ---------------
+random.seed(23)
+nchecked = 0
+worst = 0.0
+for trial in range(600):
+    cell = [random.randint(-200, 200) for _ in range(3)]
+    centre = [cell[i] + 0.5 for i in range(3)]
+    disp = random.randrange(6)
+    phys = random.randrange(6)
+    axis = [i for i in range(3) if DIR[disp][i] != 0][0]
+    nrm = DIR[disp]
+    plane = centre[axis] - nrm[axis] * MAP_REACH
+    depth_q = random.randint(2, 15)
+    h = depth_q * 0.25
+    dist = random.uniform(1.0, 8.0)
+    eye0 = [centre[i] + random.uniform(-1.0, 1.0) for i in range(3)]
+    eye0[axis] = plane + nrm[axis] * dist
+    move = [random.uniform(-0.2, 0.2) for _ in range(3)]                             # tangential
+    dn_true = random.uniform(-0.28, 0.28)                                            # along the normal (inside the 0.3 fade-in)
+    eye1 = [eye0[i] + move[i] * (1 if i != axis else 0) for i in range(3)]
+    eye1[axis] = eye0[axis] + nrm[axis] * dn_true
+    tgt0 = [centre[i] + random.uniform(-0.5, 0.5) * (1 if i != axis else 0) for i in range(3)]
+    tgt0[axis] = plane
+    t = (dist + h) / dist
+    X = [eye0[i] + (tgt0[i] - eye0[i]) * t for i in range(3)]                        # a model point exactly h behind the plane
+    p0 = ray_window(eye0, X, centre, disp)
+    p1 = ray_window(eye1, X, centre, disp)
+    cam = list(eye1)
+    cam_off = [f32(math.floor(cam[i]) - cam[i]) for i in range(3)]
+    texels = control_texels(disp, 1, 0, 0, 0, eye=eye0, depth=depth_q)
+    base = control_texels(disp, 1, 0, 0, 0)
+    quad, base_quad = [], []
+    for vert in VERTS:
+        w, uv = client_vertex(phys, vert)
+        world = [centre[i] + w[i] for i in range(3)]
+        rel = [f32(world[i] - cam[i]) for i in range(3)]
+        off = shader_offset(rel, (1.0, 1.0, 1.0, 1.0), uv, cam_off, texels)
+        quad.append([world[i] + off[i] for i in range(3)])
+        off = shader_offset(rel, (1.0, 1.0, 1.0, 1.0), uv, cam_off, base)
+        base_quad.append([world[i] + off[i] for i in range(3)])
+    e1 = [base_quad[1][i] - base_quad[0][i] for i in range(3)]
+    e2 = [base_quad[3][i] - base_quad[0][i] for i in range(3)]
+    q = [p0[i] - base_quad[0][i] for i in range(3)]
+    ss = sum(q[i] * e1[i] for i in range(3)) / sum(x * x for x in e1)
+    tt = sum(q[i] * e2[i] for i in range(3)) / sum(x * x for x in e2)
+    got = [quad[0][i] + ss * (quad[1][i] - quad[0][i]) + tt * (quad[3][i] - quad[0][i]) for i in range(3)]   # where the shifted picture shows p0
+    err = max(abs(got[i] - p1[i]) for i in range(3))
+    worst = max(worst, err)
+    assert err < 0.006, ("scaled picture differs from the window geometry", NAMES[disp], dn_true, got, p1, err)
+    nchecked += 1
+print("parallax extension with movement along the plane normal: %d random cases (worst error %.2f mm)" % (nchecked, worst * 1000))
 cam = [10.3, 64.7, -20.1]; cam_off = [f32(math.floor(c) - c) for c in cam]
 rel_ok = [f32(4.0 - cam[0]), f32(3.0 - cam[1]), f32(8.0 + MAP_PLANE - cam[2])]
 for cells in (2, 18):

@@ -720,6 +720,17 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     ok(s, "円錐の外に何回続けて出たら、タイルを空にして額縁を隠すか: " + (c.coneBlankJobs <= 0 ? "OFF(絵を残す)" : c.coneBlankJobs + " 回")
                             + "  ※ 近いときの円錐(conenear)が ON のときだけ働きます");
                 }
+                case "lodtrace" -> {
+                    c.lodTrace = a[2].equalsIgnoreCase("on");
+                    ok(s, "切り替えの記録(サーバーのログに [lodtrace] で出る。保存はされない): " + (c.lodTrace ? "ON" : "OFF")
+                            + (c.lodTrace ? "  ※ 箱へ近づいて切り替えを起こし、カクついたら、ログの [lodtrace] の行を見せてください" : ""));
+                }
+                case "lodspread" -> {
+                    c.lodSpreadMaps = a[2].equalsIgnoreCase("off") ? 0 : Math.max(0, Math.min(5000, Integer.parseInt(a[2])));
+                    saveOpt("render.lod-switch-spread-maps", c.lodSpreadMaps);
+                    ok(s, "画質が細かくなる切り替えを、分けて行う(1 回の更新あたりの地図の数): " + (c.lodSpreadMaps <= 0 ? "OFF(一度に全部切り替える)" : c.lodSpreadMaps + " 枚ぶん")
+                            + "  ※ 切り替えの一瞬のカクつきが残るなら、小さくする(48 など)。絵の切り替わりが遅く見えるなら、大きくする");
+                }
                 case "parallax" -> {
                     c.parallax = a[2].equalsIgnoreCase("off") ? 0.0 : a[2].equalsIgnoreCase("on") ? 1.0 : Math.max(0.0, Math.min(3.0, Double.parseDouble(a[2])));
                     saveOpt("render.parallax", c.parallax);
@@ -758,6 +769,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     c.hideTight = true; c.hideIdleTicks = 20; c.hideMinPixels = 1; c.coneNarrow = false;
                     saveOpt("render.hide-tight", true); saveOpt("render.hide-empty-idle-ticks", 20); saveOpt("render.hide-empty-min-pixels", 1); saveOpt("render.view-cone-narrow", false);
                     c.coneDegrees = 105; c.coneNearDegrees = 70; c.coneNearDistance = 1.5; c.coneBlankJobs = 8;
+                    c.lodSpreadMaps = 96; saveOpt("render.lod-switch-spread-maps", 96);
                     saveOpt("render.view-cone-degrees", 105); saveOpt("render.view-cone-near-degrees", 70);
                     saveOpt("render.view-cone-near-distance", 1.5); saveOpt("render.view-cone-blank-jobs", 8);
                     c.adaptiveRate = false; saveOpt("render.adaptive-rate", false);
@@ -793,6 +805,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
                     info(s, " conenarrow: " + (c.coneNarrow ? "ON" : "OFF(切り離し中)") + "   近いときに円錐を絞って、外のタイルを空にする機能の、本体スイッチ   (opt conenarrow on|off)");
                     info(s, " conenear  : " + (c.coneNearDegrees <= 0 ? "OFF" : c.coneNearDegrees + "°、" + c.coneNearDistance + " ブロック以内") + "   箱に近いときは、円錐を絞って、額縁と描画を減らす(端が欠けるなら上げる)   (opt conenear <度|off>, opt conedist <ブロック>)");
                     info(s, " coneblank : " + (c.coneBlankJobs <= 0 ? "OFF" : c.coneBlankJobs + " 回") + "   円錐の外に続けて出たタイルを空にして、額縁を隠す回数   (opt coneblank <回|off>)");
+                    info(s, " lodspread : " + (c.lodSpreadMaps <= 0 ? "OFF" : c.lodSpreadMaps + " 枚ぶん") + "   画質が細かくなる切り替えを、何回かに分けて行う(1 回の更新あたり)。切り替えの一瞬のカクつきを抑える   (opt lodspread <枚数|off>)");
                     info(s, " parallax  : " + (c.parallax <= 0 ? "OFF" : "ON  (奥行きの係数 " + c.parallax + ")") + "   更新の間も、地図をクライアントで実際のカメラへ寄せる(追従の揺れを減らす)。パックの更新が必要   (opt parallax on|off|<0-3>)");
                     info(s, " hidemode  : " + (c.hideByItem ? "item" : "entity") + "   額縁の隠し方(item = 空アイテムを送る。再表示が軽い)   (opt hidemode item|entity)");
                     info(s, " margin    : " + c.hideMargin + "   絵のある所の周り何タイルの額縁を残すか   (opt margin <0-8>)");
@@ -1129,7 +1142,7 @@ public final class GlbBoxCommand implements CommandExecutor, TabCompleter {
         String sub = a[0].toLowerCase(Locale.ROOT);
         if (a.length == 2 && NEEDS_BOX.contains(sub)) return filter(plugin.boxes().names(), a[1]);
         if (a.length == 2 && sub.equals("render")) return filter(List.of("cpu", "gpu", "status", "budget"), a[1]);
-        if (a.length == 2 && sub.equals("opt")) return filter(List.of("status", "hide", "lod", "lodstep", "parallax", "edge", "edgemin", "edgefade", "edgemotion", "tight", "idle", "minpx", "conenarrow", "cone", "conenear", "conedist", "coneblank", "bundle", "inflight", "lag", "hidemode", "margin", "preshow", "toggles", "tiles", "gpuduty", "adapt", "minchange", "reset"), a[1]);
+        if (a.length == 2 && sub.equals("opt")) return filter(List.of("status", "hide", "lod", "lodstep", "parallax", "edge", "edgemin", "edgefade", "edgemotion", "tight", "idle", "minpx", "conenarrow", "cone", "conenear", "conedist", "coneblank", "lodspread", "lodtrace", "bundle", "inflight", "lag", "hidemode", "margin", "preshow", "toggles", "tiles", "gpuduty", "adapt", "minchange", "reset"), a[1]);
         if (a.length == 3 && sub.equals("opt") && a[1].equalsIgnoreCase("hidemode")) return filter(List.of("item", "entity"), a[2]);
         if (a.length == 3 && sub.equals("opt") && (a[1].equalsIgnoreCase("hide") || a[1].equalsIgnoreCase("adapt") || a[1].equalsIgnoreCase("lod") || a[1].equalsIgnoreCase("parallax") || a[1].equalsIgnoreCase("edge") || a[1].equalsIgnoreCase("bundle"))) return filter(List.of("on", "off"), a[2]);
         if (sub.equals("create") && a.length >= 3) {

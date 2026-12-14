@@ -17,8 +17,9 @@
 //     eye z | depth | weight U | weight V | xor, where the eye is the position (fraction of a block, 1/256) the picture was rendered for and depth is
 //     how far behind the face the model sits (units of 1/4 block). The picture is a view through a window, so when the camera
 //     has moved on since the picture was drawn the window content has to slide: the quad is moved along the display plane by
-//     (camera - that eye) * depth / (distance + depth). The camera is the origin of the (camera-relative) vertex positions; its
-//     fraction of a block is -CameraOffset. With a perfect server estimate the shift is zero. The weights (0..15 = 0..1) scale the
+//     (camera - that eye) * depth / (distance + depth); when the camera has also moved towards or away from the plane the content is
+//     scaled about the camera as well (see parallaxShift). The camera is the origin of the (camera-relative) vertex positions; its
+//     fraction of a block is -CameraOffset. (View bobbing is not part of it: with it on, the picture sways a little as you walk.) With a perfect server estimate the shift is zero. The weights (0..15 = 0..1) scale the
 //     sliding along the face's right (U) and down (V) axes: the server lowers one when the eye is outside the box along that
 //     axis, because the neighbouring face is then visible and sliding this face towards or away from it would open a gap.
 //   * Maps without a valid control block (every vanilla map) are drawn exactly as before.
@@ -59,7 +60,7 @@ layout(location = 4) out float ctlFlag;
 const float MAP_PLANE = 1.01 / 128.0;
 const float MAP_REACH = 0.5 - MAP_PLANE;     // plane distance from the block centre (0.4921094)
 const float MAP_TOL = 0.0015;
-const float PARALLAX_MAX = 0.35;             // never move a map further than this (blocks)
+const float PARALLAX_MAX_SCALE = 0.6;        // never move a map vertex further than this (blocks)
 
 // Facing codes: 0 NORTH(-z) 1 SOUTH(+z) 2 WEST(-x) 3 EAST(+x) 4 UP(+y) 5 DOWN(-y)
 const vec3 FACE_DIR[6] = vec3[6](vec3(0, 0, -1), vec3(0, 0, 1), vec3(-1, 0, 0), vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0));
@@ -118,7 +119,7 @@ int nibbleOf(vec4 c) {
 
 // The parallax extension (texels at .. at+10): the shift of the display plane's content for the camera's movement since the
 // picture was drawn. Returns false when the extension is absent or invalid.
-bool parallaxShift(vec3 blockCentre, int disp, int at, out vec3 shift) {
+bool parallaxShift(vec3 blockCentre, vec3 vtx, int disp, int at, out vec3 shift) {
     shift = vec3(0.0);
     int e[11];
     int sum = 0;
@@ -137,17 +138,34 @@ bool parallaxShift(vec3 blockCentre, int disp, int at, out vec3 shift) {
     // distance of the camera from the display plane, on the viewer's side (the camera is the origin of the positions)
     float dist = MAP_REACH - dot(blockCentre, FACE_DIR[disp]);
     if (dist <= 0.02) return true;               // behind the plane: leave it
-    float k = depth / (dist + depth);
     // Only the fraction of a block of the eye is stored, so a camera that has moved on by half a block or more is ambiguous
     // (the difference wraps and its sign flips): a stale picture would then jump the wrong way, each map by its own amount.
     // The correction therefore fades out between 0.3 and 0.45 block instead of wrapping.
     float du = dot(d, FACE_U[disp]);
     float dv = dot(d, FACE_V[disp]);
-    du *= (1.0 - smoothstep(0.3, 0.45, abs(du))) * (float(e[8]) / 15.0);
-    dv *= (1.0 - smoothstep(0.3, 0.45, abs(dv))) * (float(e[9]) / 15.0);
-    vec3 s = (du * FACE_U[disp] + dv * FACE_V[disp]) * k;
+    float dn = dot(d, FACE_DIR[disp]);           // how much nearer to the plane (negative) or further from it (positive) the camera is
+    du *= 1.0 - smoothstep(0.3, 0.45, abs(du));
+    dv *= 1.0 - smoothstep(0.3, 0.45, abs(dv));
+    dn *= 1.0 - smoothstep(0.3, 0.45, abs(dn));
+    // The picture shows a model point P (depth below the plane) where the line eye -> P crosses the plane: at
+    //     x = e * depth / (h + depth) + p * h / (h + depth)        (e: the eye's, p: P's position along the plane; h: the eye's distance from it)
+    // The picture was drawn for the eye at distance h0 = dist - dn and the camera is now at h1 = dist. Eliminating p, the content now
+    // belongs at   x1 = A * (x0 + e0 * depth / (h0 + depth))  with  A = h1 (h0 + depth) / (h0 (h1 + depth)),
+    // measured from the camera (so the camera's own coordinate is 0 and the eye of the picture is at -d). A = 1 when the camera has not
+    // moved towards or away from the plane: then this is the plain sliding by d * depth / (dist + depth).
+    float h1 = dist;
+    float h0 = h1 - dn;
+    if (h0 < 0.05) { h0 = h1; }
+    float a = h1 * (h0 + depth) / (h0 * (h1 + depth));
+    float k0 = depth / (h0 + depth);
+    float x0u = dot(vtx, FACE_U[disp]);
+    float x0v = dot(vtx, FACE_V[disp]);
+    float su = a * (x0u + du * k0) - x0u;
+    float sv = a * (x0v + dv * k0) - x0v;
+    // the weights (0..15 = 0..1): the sliding along one face axis is switched off where the neighbouring face is visible
+    vec3 s = su * (float(e[8]) / 15.0) * FACE_U[disp] + sv * (float(e[9]) / 15.0) * FACE_V[disp];
     float len = length(s);
-    if (len > PARALLAX_MAX) s *= PARALLAX_MAX / len;
+    if (len > PARALLAX_MAX_SCALE) s *= PARALLAX_MAX_SCALE / len;
     shift = s;
     return true;
 }
@@ -195,7 +213,7 @@ vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
         + (FACE_U[disp] * (uv.x - 0.5) + FACE_V[disp] * (uv.y - 0.5)) * inv * sp;
     vec3 off = target - current;
     vec3 shift;
-    if (parallaxShift(pos - current, disp, int(ctl), shift)) {
+    if (parallaxShift(pos - current, pos + off, disp, int(ctl), shift)) {
         ctl += 11.0;
         off += shift;
     }

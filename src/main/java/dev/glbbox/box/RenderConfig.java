@@ -105,6 +105,14 @@ public final class RenderConfig {
     public double coneNearDistance = 1.5;
     /** Render jobs a tile may stay outside the cone before it is blanked (so its frame can go); 0 = never blank. */
     public int coneBlankJobs = 8;
+    /**
+     * LOD-SPREAD: when a viewer's level of detail gets finer (the usual dynamic switch on approach), the new pictures are not all
+     * sent at once (hundreds of full maps in one client frame is a visible hitch): each render job switches this many maps' worth of
+     * cells, the middle of the view first; the rest keep their old, coarser picture until their turn. 0 = switch everything at once.
+     */
+    public int lodSpreadMaps = 96;
+    /** Diagnostics (runtime only, not saved): log what happens around each level-of-detail switch, see BoxRuntime#trace. */
+    public volatile boolean lodTrace = false;
     public int supersampling = 2;
     public float edgeThreshold = 0.5f;
     public float mipBias = 0f;
@@ -193,6 +201,7 @@ public final class RenderConfig {
             r.coneNearDegrees = Math.max(0, Math.min(180, rs.getDouble("view-cone-near-degrees", 70)));
             r.coneNearDistance = Math.max(0, Math.min(32, rs.getDouble("view-cone-near-distance", 1.5)));
             r.coneBlankJobs = clampI(rs.getInt("view-cone-blank-jobs", 8), 0, 200);
+            r.lodSpreadMaps = clampI(rs.getInt("lod-switch-spread-maps", 96), 0, 5000);
             r.supersampling = clampI(rs.getInt("supersampling", 2), 1, 4);
             r.edgeThreshold = (float) Math.max(0.05, Math.min(1.0, rs.getDouble("edge-threshold", 0.5)));
             r.mipBias = (float) rs.getDouble("mip-bias", 0.0);

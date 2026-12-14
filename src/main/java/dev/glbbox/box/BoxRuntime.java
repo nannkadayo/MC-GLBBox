@@ -211,6 +211,21 @@ public final class BoxRuntime {
         return plugin.cfg().lodStep * ((data.density + data.dynamicMin - 1) / data.dynamicMin);
     }
 
+    /** opt lodtrace: opens a 4 s logging window for this viewer around a level switch. */
+    private void traceOpen(ViewerState vs, String what) {
+        if (!plugin.cfg().lodTrace) return;
+        vs.traceUntil = System.nanoTime() + 4_000_000_000L;
+        plugin.getLogger().info("[lodtrace] " + data.name + ": " + what);
+    }
+
+    private boolean tracing(ViewerState vs) {
+        return plugin.cfg().lodTrace && System.nanoTime() < vs.traceUntil;
+    }
+
+    private void trace(ViewerState vs, String what) {
+        if (tracing(vs)) plugin.getLogger().info("[lodtrace]   " + what);
+    }
+
     /** Seconds ahead the viewer's closing speed is projected when deciding to go finer: the finer level is prepared before it is needed. */
     private static final double LOD_LEAD_S = 0.5;
     /** Ticks the preparation of a finer level may take before it is committed anyway. */
@@ -231,6 +246,7 @@ public final class BoxRuntime {
         }
         vs.lastSurf = surfaceDist;
         vs.lastSurfNanos = nowN;
+        if (vs.transActive) return; // LOD-SPREAD: the last switch is still being rolled out; the next one waits for it
         int cur = vs.lod == null ? 1 : vs.lod.key;
         int tgt = vs.prepSpan > 0 ? vs.prepSpan : cur; // the level the viewer is heading for
         int want = tgt;
@@ -258,7 +274,7 @@ public final class BoxRuntime {
         if (want > 1 && dyn > 1 && want > dyn) want = dyn;
         if (want >= cur) { // coarser (or unchanged, or the preparation is no longer wanted)
             vs.prepSpan = 0;
-            if (want != cur) applyLod(vs, want);
+            if (want != cur && !beginSpread(vs, want)) applyLod(vs, want);
             return;
         }
         if (!on) { // finer, but nothing is hidden any more: nothing to prepare
@@ -266,15 +282,69 @@ public final class BoxRuntime {
             applyLod(vs, want);
             return;
         }
-        if (want != vs.prepSpan) { vs.prepSpan = want; vs.prepTicks = 0; vs.prepWait = Integer.MAX_VALUE; }
+        if (want != vs.prepSpan) { vs.prepSpan = want; vs.prepTicks = 0; vs.prepWait = Integer.MAX_VALUE; traceOpen(vs, String.format(java.util.Locale.ROOT, "getting ready for span %d (now %d), %.2f blocks from the surface, closing %.1f blocks/s", want, cur, surfaceDist, vs.closing)); }
         vs.prepTicks++;
         if (vs.prepTicks >= 2 && (vs.prepWait == 0 || vs.prepTicks > LOD_PREP_MAX_TICKS)) {
             vs.prepSpan = 0;
-            applyLod(vs, want);
+            trace(vs, "commit to span " + want + " after " + vs.prepTicks + " ticks (frames still to show: " + (vs.prepWait == Integer.MAX_VALUE ? -1 : vs.prepWait) + ")");
+            if (!beginSpread(vs, want)) applyLod(vs, want);
         }
     }
 
+    /**
+     * LOD-SPREAD: a level switch (either way) re-sends the picture of every map in view in one go, up to a thousand full maps in one
+     * frame, and the client rebuilds that many textures at once: a hitch. Instead the switch is done block by block (a block of the face:
+     * n x n near maps or the far maps over the same area) over several render jobs, the middle of the view first. A block that has not
+     * had its turn stays at the old level, which keeps being updated, so the picture never stops. Nothing is sent here: the render
+     * jobs do it ({@link #spreadSelect}).
+     *
+     * @return false when the switch is not spread (switched off, or one is already running): the caller then switches at once
+     */
+    private boolean beginSpread(ViewerState vs, int span) {
+        if (plugin.cfg().lodSpreadMaps <= 0 || vs.transActive || data.density <= 1) return false;
+        Lod to = span <= 1 ? null : vs.lods.computeIfAbsent(span, sp -> new Lod(lodShared(sp)));
+        int units = unitBase[FaceGeometry.FACES];
+        if (units <= 0) return false;
+        traceOpen(vs, "switch to span " + span + ", rolled out over several jobs (" + units + " blocks)");
+        vs.transDone = new boolean[units];
+        vs.transFrom = vs.lod; // may be null (full resolution)
+        vs.transActive = true;
+        vs.lod = to;
+        if (to != null) for (int idx = 0; idx < vs.idle.length; idx++) if (!to.isRep[idx]) vs.idle[idx] = 0; // their frames stay until their block has switched
+        vs.wantsRender = true;
+        return true;
+    }
+
+    /** LOD-SPREAD: index of the face block that tile (tc, tr) of a face with k x k maps per block lies in. */
+    static int unitIndex(int[] unitBase, int[] unitCols, int face, int tc, int tr, int k) {
+        return unitBase[face] + (tr / k) * unitCols[face] + tc / k;
+    }
+
+    /** LOD-SPREAD: the block that fine map {@code idx} lies in. */
+    private int unitOfNear(int idx) {
+        int[] fb = faceBase;
+        FaceGeometry[] g = geo;
+        int f = 0;
+        while (f + 1 < g.length && idx >= fb[f + 1]) f++;
+        int cols = g[f].cols, local = idx - fb[f];
+        return unitIndex(unitBase, unitCols, f, local % cols, local / cols, data.density);
+    }
+
+    /** LOD-SPREAD: allows the tiles of {@code level} (null = full resolution) whose block has (or has not) switched. */
+    private java.util.function.BiPredicate<Integer, Integer> unitFilter(Lod level, boolean[] done, boolean switched) {
+        final FaceGeometry[] gl = level == null ? geo : level.geo;
+        final int[] ub = unitBase, uc = unitCols;
+        return (f, tile) -> {
+            FaceGeometry g = gl[f];
+            return done[unitIndex(ub, uc, f, tile % g.cols, tile / g.cols, g.k)] == switched;
+        };
+    }
+
     private void applyLod(ViewerState vs, int span) {
+        traceOpen(vs, "switch to span " + span + " at once");
+        vs.transActive = false; // LOD-SPREAD: a roll-out in progress is dropped; needFull below re-sends whatever state the client is in
+        vs.transFrom = null;
+        vs.transDone = null;
         Lod nl = span <= 1 ? null : vs.lods.computeIfAbsent(span, s -> new Lod(lodShared(s)));
         vs.lod = nl;
         Arrays.fill(vs.needFull, true); // every standing-in map gets a new picture and header
@@ -290,6 +360,10 @@ public final class BoxRuntime {
     /** The header pixels that belong in map {@code idx} for this viewer. */
     public byte[] controlFor(ViewerState vs, int idx) {
         Lod l = vs == null ? null : vs.lod;
+        if (vs != null && vs.transActive) { // LOD-SPREAD: a block that has not switched yet is still at the old level
+            boolean[] done = vs.transDone;
+            if (done != null && idx >= 0 && idx < vs.lastSent.length && !done[unitOfNear(idx)]) l = vs.transFrom;
+        }
         if (l != null && idx >= 0 && idx < l.control.length && l.control[idx] != null) return l.control[idx];
         return controlPixels(idx);
     }
@@ -332,6 +406,15 @@ public final class BoxRuntime {
         int prepSpan, prepTicks, prepWait;
         /** Set when the level got coarser: the maps that no longer stand in still have to be blanked (done by the next job). */
         volatile boolean blankPending;
+        /**
+         * LOD-SPREAD: while a level switch is rolled out block by block: whether one is running, the level the blocks that have not
+         * switched yet are still at (null = full resolution), and which blocks have switched (see unitIndex).
+         */
+        volatile Lod transFrom;
+        volatile boolean transActive;
+        /** opt lodtrace: until when (nanoTime) the events of this viewer are logged. */
+        volatile long traceUntil;
+        volatile boolean[] transDone;
         double lastSurf = Double.NaN, closing;
         long lastSurfNanos;
         final java.util.HashMap<Integer, Lod> lods = new java.util.HashMap<>();
@@ -368,6 +451,9 @@ public final class BoxRuntime {
     /** Box face geometry for the current size (and orientation settings). */
     private volatile FaceGeometry[] geo;
     private volatile int[] faceBase;
+    /** LOD-SPREAD: first block index of each face (and the total), and blocks per row of each face. */
+    private volatile int[] unitBase = new int[FaceGeometry.FACES + 1];
+    private volatile int[] unitCols = new int[FaceGeometry.FACES];
 
     public FaceGeometry[] geometry() {
         return geo;
@@ -377,10 +463,17 @@ public final class BoxRuntime {
     public void refreshGeometry() {
         FaceGeometry[] g = FaceGeometry.create(data.sx, data.sy, data.sz, data.density);
         faceBase = FaceGeometry.faceBase(g);
+        int[] ub = new int[FaceGeometry.FACES + 1], uc = new int[FaceGeometry.FACES];
+        for (int i = 0; i < g.length; i++) {
+            uc[i] = g[i].cols / Math.max(1, data.density);
+            ub[i + 1] = ub[i] + uc[i] * (g[i].rows / Math.max(1, data.density));
+        }
+        unitBase = ub;
+        unitCols = uc;
         geo = g;
         controlPixels = null;
         lodCache.clear();
-        for (ViewerState v : viewers.values()) { v.lod = null; v.lods.clear(); v.prepSpan = 0; v.blankPending = false; }
+        for (ViewerState v : viewers.values()) { v.lod = null; v.transActive = false; v.transFrom = null; v.transDone = null; v.lods.clear(); v.prepSpan = 0; v.blankPending = false; }
         if (data.density > 1) { // x4 upscale mode: every map carries a control block for the shader
             int[][] c = dev.glbbox.render.ControlBlock.forGeometry(g, faceBase);
             byte[][] px = new byte[c.length][];
@@ -795,6 +888,7 @@ public final class BoxRuntime {
             syncVisibility0(vs, p, counts);
         } finally {
             float ms = (System.nanoTime() - t0) / 1e6f;
+            if (counts[0] + counts[1] > 0 || ms > 5) trace(vs, String.format(java.util.Locale.ROOT, "frames: %d shown, %d hidden in %.1f ms (main thread)", counts[0], counts[1], ms));
             visMsEma = visMsEma * 0.95f + ms * 0.05f;
             if (ms > visMsMax) visMsMax = ms;
             if (counts[0] > visShowMax) visShowMax = counts[0];
@@ -861,7 +955,7 @@ public final class BoxRuntime {
                         if (vs.hidden[idx]) waiting++;
                     } else if (!vs.hidden[idx]) {
                         if (vs.idle[idx] < idleLimit) vs.idle[idx]++;
-                        else if (budget > 0 && !vs.blankPending && e != null && e.isValid()) {
+                        else if (budget > 0 && !vs.blankPending && !vs.transActive && e != null && e.isValid()) {
                             budget--;
                             counts[1]++;
                             vs.hidden[idx] = true;
@@ -884,6 +978,18 @@ public final class BoxRuntime {
     // ------------------------------------------------------------------ per-tick scheduling (main thread)
 
     public void tick(long nowNanos) {
+        long t0 = System.nanoTime();
+        try {
+            tick0(nowNanos);
+        } finally {
+            if (plugin.cfg().lodTrace) {
+                double ms = (System.nanoTime() - t0) / 1e6;
+                if (ms > 8) for (ViewerState v : viewers.values()) if (tracing(v)) { trace(v, String.format(java.util.Locale.ROOT, "box tick took %.1f ms (main thread)", ms)); break; }
+            }
+        }
+    }
+
+    private void tick0(long nowNanos) {
         World w = world();
         if (w == null || !w.isChunkLoaded(data.ix >> 4, data.iz >> 4)) {
             if (!viewers.isEmpty()) clearViewers();
@@ -1157,6 +1263,180 @@ public final class BoxRuntime {
 
     // ------------------------------------------------------------------ render job (worker threads)
 
+    /** What one render job shares between its per-level passes. */
+    private record JobCtx(ModelState st, RenderParams rp, int gen, FaceGeometry[] gg, int[] fb,
+                          dev.glbbox.gpu.GpuRenderer gpuR, dev.glbbox.gpu.GpuRenderer.Frame gpuFrame,
+                          java.util.concurrent.ConcurrentLinkedQueue<Patch> patches, List<ForkJoinTask<?>> faceTasks,
+                          int[] tileCount, int blankJobs) {}
+
+    /**
+     * Queues the render tasks of one viewer's eye for one level of detail ({@code lod}; null = full resolution).
+     * {@code allow} (face index, tile) restricts the tiles of that level that are drawn; null = all of them.
+     */
+    private void renderLevel(JobCtx jc, EyeSnap e, double[] renderEye, double cone, Lod lod, java.util.function.BiPredicate<Integer, Integer> allow) {
+        final ViewerState vs = e.vs;
+        final ModelState st = jc.st;
+        final RenderParams rp = jc.rp;
+        final int gen = jc.gen;
+        final int[] fb = jc.fb;
+        final dev.glbbox.gpu.GpuRenderer gpuR = jc.gpuR;
+        final dev.glbbox.gpu.GpuRenderer.Frame gpuFrame = jc.gpuFrame;
+        final java.util.concurrent.ConcurrentLinkedQueue<Patch> patches = jc.patches;
+        final int blankJobs = jc.blankJobs;
+        final FaceGeometry[] gv = lod == null ? jc.gg : lod.geo;
+        final int[] fbv = lod == null ? fb : lod.base;
+        final FaceView[] views = lod == null ? vs.views : lod.views;
+        for (FaceGeometry g : gv) {
+            final FaceView fv = views[g.index];
+            if (fv.g.tiles() != g.tiles() || vs.lastSent.length != fb[FaceGeometry.FACES]) continue;
+            boolean front = fv.setup(renderEye[0], renderEye[1], renderEye[2]);
+            fv.setRealEye(e.ex, e.ey, e.ez); // which tiles are in view is decided from the real eye
+            if (!front) {
+                for (int tile = 0; tile < g.tiles(); tile++) {
+                    if (allow != null && !allow.test(g.index, tile)) continue;
+                    int idx = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
+                    if (vs.lastSent[idx] != null) { Patch bp = prepareTile(vs, idx, null, parallaxHeader(lod == null ? controlPixels(idx) : lod.control[idx], renderEye, vs)); if (bp != null) patches.add(bp); }
+                }
+                continue;
+            }
+            final boolean[] wanted = fv.visibleTiles(e.lx, e.ly, e.lz, cone);
+            if (wanted != null && allow != null) {
+                for (int tile = 0; tile < wanted.length; tile++) if (wanted[tile] && !allow.test(g.index, tile)) wanted[tile] = false;
+            }
+            if (blankJobs > 0) { // tiles that stay out of the cone lose their picture, so their frames can be hidden
+                for (int tile = 0; tile < g.tiles(); tile++) {
+                    if (allow != null && !allow.test(g.index, tile)) continue;
+                    int idx = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
+                    if (wanted != null && wanted[tile]) { vs.outJobs[idx] = 0; continue; }
+                    if (!vs.hasContent[idx]) continue;
+                    if (++vs.outJobs[idx] < blankJobs) continue;
+                    vs.outJobs[idx] = 0;
+                    Patch bp = prepareTile(vs, idx, null, parallaxHeader(lod == null ? controlPixels(idx) : lod.control[idx], renderEye, vs));
+                    if (bp != null) patches.add(bp);
+                }
+            }
+            if (wanted == null) continue;
+            for (boolean w : wanted) if (w) jc.tileCount[0]++;
+            jc.faceTasks.add(ForkJoinTask.adapt(() -> {
+                fv.project(st.soup);
+                fv.bin(st.soup, wanted);
+                if (gpuFrame != null) {
+                    try {
+                        byte[][] out = gpuR.renderTiles(gpuFrame, fv, wanted, rp);
+                        for (int tile = 0; tile < g.tiles(); tile++) {
+                            if (!wanted[tile] || gen != generation) continue;
+                            int fi = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
+                            Patch tp = prepareTile(vs, fi, out[tile], parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye, vs));
+                            if (tp != null) patches.add(tp);
+                        }
+                        return;
+                    } catch (Throwable ex) {
+                        plugin.gpuFailed(ex); // this face is redone on the CPU below
+                    }
+                }
+                List<ForkJoinTask<?>> tiles = new ArrayList<>(16);
+                for (int tile = 0; tile < g.tiles(); tile++) {
+                    if (!wanted[tile]) continue;
+                    final int tl = tile;
+                    tiles.add(ForkJoinTask.adapt(() -> {
+                        TileRenderer tr = TILE.get();
+                        if (tr == null) {
+                            tr = new TileRenderer(plugin.palette());
+                            TILE.set(tr);
+                        }
+                        byte[] d = tr.render(fv, tl, st.soup, rp);
+                        if (gen == generation) {
+                            int fi = lod == null ? fb[g.index] + tl : lod.fineIdx[fbv[g.index] + tl];
+                            Patch tp = prepareTile(vs, fi, d, parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye, vs));
+                            if (tp != null) patches.add(tp);
+                        }
+                    }));
+                }
+                ForkJoinTask.invokeAll(tiles);
+            }));
+        }
+    }
+
+    /** Status text: how far a block-by-block level switch has got ("" when none is running). */
+    private String spreadText(ViewerState v) {
+        boolean[] d = v.transDone;
+        if (!v.transActive || d == null) return "";
+        int n = 0;
+        for (boolean b : d) if (b) n++;
+        return " (switching block by block: " + n + " of " + d.length + " blocks done)";
+    }
+
+    /**
+     * LOD-SPREAD, render thread: picks the next blocks to switch from level {@code from} to {@code to} (null = full resolution): the
+     * blocks in view, nearest to the look direction first, up to render.lod-switch-spread-maps maps' worth. In one go the block's
+     * maps that the new level uses are marked for a full picture, and the ones it does not use are blanked (same bundle as the new
+     * pictures, so there is no hole in between).
+     *
+     * @return true when no block in view is left to switch: the switch ends (blocks out of view get their pictures when they come into view)
+     */
+    private boolean spreadSelect(ViewerState vs, Lod from, Lod to, EyeSnap e, double[] renderEye, double cone, boolean[] done,
+                                 java.util.Collection<Patch> patches) {
+        final int n = data.density;
+        final int perJob = Math.max(1, plugin.cfg().lodSpreadMaps / (n * n));
+        final int[] ub = unitBase, uc = unitCols;
+        final FaceGeometry[] gl = from == null ? geo : from.geo;
+        final FaceView[] fvs = from == null ? vs.views : from.views;
+        // unit -> {cos of the best tile in view, face, block column, block row}
+        java.util.HashMap<Integer, double[]> cand = new java.util.HashMap<>();
+        for (FaceGeometry g : gl) {
+            FaceView fv = fvs[g.index];
+            if (!fv.setup(renderEye[0], renderEye[1], renderEye[2])) continue;
+            fv.setRealEye(e.ex, e.ey, e.ez);
+            boolean[] w = fv.visibleTiles(e.lx, e.ly, e.lz, cone);
+            if (w == null) continue;
+            for (int t = 0; t < g.tiles(); t++) {
+                if (!w[t]) continue;
+                int tc = t % g.cols, tr = t / g.cols;
+                int u = unitIndex(ub, uc, g.index, tc, tr, g.k);
+                if (done[u]) continue;
+                double[] c = g.tileCenter(tc, tr);
+                double vx = c[0] - e.ex, vy = c[1] - e.ey, vz = c[2] - e.ez;
+                double len = Math.sqrt(vx * vx + vy * vy + vz * vz);
+                double cos = len < 1e-6 ? 1.0 : (vx * e.lx + vy * e.ly + vz * e.lz) / len;
+                double[] old = cand.get(u);
+                if (old == null || cos > old[0]) cand.put(u, new double[]{cos, g.index, tc / g.k, tr / g.k});
+            }
+        }
+        if (cand.isEmpty()) {
+            // done: a block still at the old level is out of view; it is sent in full when it comes back into view
+            for (int idx = 0; idx < vs.lastSent.length; idx++) if (!done[unitOfNear(idx)]) vs.needFull[idx] = true;
+            vs.transActive = false;
+            vs.transFrom = null;
+            vs.transDone = null;
+            trace(vs, "switch finished");
+            return true;
+        }
+        List<Map.Entry<Integer, double[]>> order = new ArrayList<>(cand.entrySet());
+        order.sort((a, b) -> Double.compare(b.getValue()[0], a.getValue()[0]));
+        final int[] fb = faceBase;
+        final FaceGeometry[] g = geo;
+        int blanks = 0;
+        for (int i = 0; i < Math.min(perJob, order.size()); i++) {
+            Map.Entry<Integer, double[]> en = order.get(i);
+            done[en.getKey()] = true;
+            int f = (int) en.getValue()[1], bu = (int) en.getValue()[2], bv = (int) en.getValue()[3];
+            int cols = g[f].cols;
+            for (int r = 0; r < n; r++) {
+                for (int c = 0; c < n; c++) {
+                    int idx = fb[f] + (bv * n + r) * cols + bu * n + c;
+                    if (to == null || to.isRep[idx]) vs.needFull[idx] = true;
+                    else if (vs.hasContent[idx]) {
+                        Patch bp = prepareTile(vs, idx, null, controlPixels(idx));
+                        if (bp != null) { patches.add(bp); blanks++; }
+                    }
+                }
+            }
+        }
+        trace(vs, "switching " + Math.min(perJob, order.size()) + " of " + order.size() + " blocks in view (" + blanks + " maps blanked)");
+        vs.wantsRender = true; // the next job continues (or ends) the switch even if the viewer stands still
+        return false;
+    }
+
     private void runJob(ModelState st, double time, List<EyeSnap> eyes, RenderParams rp, int gen) {
         long t0 = System.nanoTime();
         final dev.glbbox.gpu.GpuRenderer.Frame[] frameHolder = new dev.glbbox.gpu.GpuRenderer.Frame[1];
@@ -1189,6 +1469,7 @@ public final class BoxRuntime {
                 }
             }
             final dev.glbbox.gpu.GpuRenderer.Frame gpuFrame = frameHolder[0];
+            final JobCtx jc = new JobCtx(st, rp, gen, gg, fb, gpuR, gpuFrame, patches, faceTasks, tileCount, blankJobs);
             for (EyeSnap e : eyes) {
                 final ViewerState vs = e.vs;
                 // debug (quality mindist): one virtual eye for ALL faces, kept off the box, so faces seen together still join up
@@ -1196,6 +1477,8 @@ public final class BoxRuntime {
                         data.sx, data.sy, data.sz, data.minEyeDist);
                 final double cone = dev.glbbox.render.ViewCone.halfAngle(coneFar, coneNear, ccfg.coneNearDistance,
                         dev.glbbox.render.ViewCone.distToBox(e.ex, e.ey, e.ez, data.sx, data.sy, data.sz), vs.turn);
+                final Lod tf = vs.transFrom;               // LOD-SPREAD: the level the blocks not yet switched are still at
+                final boolean[] done = vs.transDone;
                 final Lod lod = vs.lod; // level of detail for this viewer in this job (null = full resolution)
                 if (lod != null && vs.blankPending) {
                     for (int idx = 0; idx < vs.lastSent.length; idx++) {
@@ -1205,78 +1488,30 @@ public final class BoxRuntime {
                     }
                     blanked.add(vs);
                 }
-                final FaceGeometry[] gv = lod == null ? gg : lod.geo;
-                final int[] fbv = lod == null ? fb : lod.base;
-                final FaceView[] views = lod == null ? vs.views : lod.views;
-                for (FaceGeometry g : gv) {
-                    final FaceView fv = views[g.index];
-                    if (fv.g.tiles() != g.tiles() || vs.lastSent.length != fb[FaceGeometry.FACES]) continue;
-                    boolean front = fv.setup(renderEye[0], renderEye[1], renderEye[2]);
-                    fv.setRealEye(e.ex, e.ey, e.ez); // which tiles are in view is decided from the real eye
-                    if (!front) {
-                        for (int tile = 0; tile < g.tiles(); tile++) {
-                            int idx = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
-                            if (vs.lastSent[idx] != null) { Patch bp = prepareTile(vs, idx, null, parallaxHeader(lod == null ? controlPixels(idx) : lod.control[idx], renderEye, vs)); if (bp != null) patches.add(bp); }
-                        }
-                        continue;
+                if (vs.transActive && done != null && done.length == unitBase[FaceGeometry.FACES]) {
+                    // LOD-SPREAD: switch the next blocks; the ones that have are drawn at the new level, the others still at the old one,
+                    // so the whole picture stays up to date while the new pictures trickle out
+                    if (spreadSelect(vs, tf, lod, e, renderEye, cone, done, patches)) {
+                        renderLevel(jc, e, renderEye, cone, lod, null); // every block in view has switched: back to the plain level
+                    } else {
+                        renderLevel(jc, e, renderEye, cone, lod, unitFilter(lod, done, true));
+                        renderLevel(jc, e, renderEye, cone, tf, unitFilter(tf, done, false));
                     }
-                    final boolean[] wanted = fv.visibleTiles(e.lx, e.ly, e.lz, cone);
-                    if (blankJobs > 0) { // tiles that stay out of the cone lose their picture, so their frames can be hidden
-                        for (int tile = 0; tile < g.tiles(); tile++) {
-                            int idx = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
-                            if (wanted != null && wanted[tile]) { vs.outJobs[idx] = 0; continue; }
-                            if (!vs.hasContent[idx]) continue;
-                            if (++vs.outJobs[idx] < blankJobs) continue;
-                            vs.outJobs[idx] = 0;
-                            Patch bp = prepareTile(vs, idx, null, parallaxHeader(lod == null ? controlPixels(idx) : lod.control[idx], renderEye, vs));
-                            if (bp != null) patches.add(bp);
-                        }
-                    }
-                    if (wanted == null) continue;
-                    for (boolean w : wanted) if (w) tileCount[0]++;
-                    faceTasks.add(ForkJoinTask.adapt(() -> {
-                        fv.project(st.soup);
-                        fv.bin(st.soup, wanted);
-                        if (gpuFrame != null) {
-                            try {
-                                byte[][] out = gpuR.renderTiles(gpuFrame, fv, wanted, rp);
-                                for (int tile = 0; tile < g.tiles(); tile++) {
-                                    if (!wanted[tile] || gen != generation) continue;
-                                    int fi = lod == null ? fb[g.index] + tile : lod.fineIdx[fbv[g.index] + tile];
-                                    Patch tp = prepareTile(vs, fi, out[tile], parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye, vs));
-                                    if (tp != null) patches.add(tp);
-                                }
-                                return;
-                            } catch (Throwable ex) {
-                                plugin.gpuFailed(ex); // this face is redone on the CPU below
-                            }
-                        }
-                        List<ForkJoinTask<?>> tiles = new ArrayList<>(16);
-                        for (int tile = 0; tile < g.tiles(); tile++) {
-                            if (!wanted[tile]) continue;
-                            final int tl = tile;
-                            tiles.add(ForkJoinTask.adapt(() -> {
-                                TileRenderer tr = TILE.get();
-                                if (tr == null) {
-                                    tr = new TileRenderer(plugin.palette());
-                                    TILE.set(tr);
-                                }
-                                byte[] d = tr.render(fv, tl, st.soup, rp);
-                                if (gen == generation) {
-                                    int fi = lod == null ? fb[g.index] + tl : lod.fineIdx[fbv[g.index] + tl];
-                                    Patch tp = prepareTile(vs, fi, d, parallaxHeader(lod == null ? controlPixels(fi) : lod.control[fi], renderEye, vs));
-                                    if (tp != null) patches.add(tp);
-                                }
-                            }));
-                        }
-                        ForkJoinTask.invokeAll(tiles);
-                    }));
+                } else {
+                    renderLevel(jc, e, renderEye, cone, lod, null);
                 }
             }
             for (ForkJoinTask<?> t : faceTasks) plugin.workers().execute(t);
             for (ForkJoinTask<?> t : faceTasks) t.join();
             phaseRaster = (System.nanoTime() - p2) / 1e6f;
             // all tiles of this frame go out back-to-back so the client applies them in the same render frame
+            if (plugin.cfg().lodTrace) {
+                java.util.Map<ViewerState, long[]> per = new java.util.HashMap<>();
+                for (Patch pt : patches) { long[] a = per.computeIfAbsent(pt.vs, k -> new long[2]); for (Patch q = pt; q != null; q = q.next) { a[0]++; a[1] += q.payload.length; } }
+                for (Map.Entry<ViewerState, long[]> en : per.entrySet())
+                    trace(en.getKey(), String.format(java.util.Locale.ROOT, "job: %d packets, %d KB, job %.1f ms so far%s", en.getValue()[0], en.getValue()[1] / 1024,
+                            (System.nanoTime() - t0) / 1e6, en.getKey().transActive ? " (switching block by block)" : ""));
+            }
             sendPatches(patches);
             for (ViewerState v : blanked) v.blankPending = false; // the old frames may go now: the new pictures are on their way
             patchEma = patchEma * 0.7 + patches.size() * 0.3;
@@ -1548,7 +1783,7 @@ public final class BoxRuntime {
         for (ViewerState v : viewers.values()) {
             int hid = 0;
             for (boolean h : v.hidden) if (h) hid++;
-            l.add("level of detail: span " + (v.lod == null ? 1 : v.lod.span) + (v.prepSpan > 0 ? " (getting ready for span " + v.prepSpan + ": " + v.prepWait + " frames to show)" : "") + " (1 = full resolution)" + (dynamicMaxSpan() > 1 ? " [dynamic x" + data.dynamicMin * data.dynamicMin + "-x" + data.density * data.density + "]" : plugin.cfg().lodEnabled ? "" : " [lod off]"));
+            l.add("level of detail: span " + (v.lod == null ? 1 : v.lod.span) + (v.prepSpan > 0 ? " (getting ready for span " + v.prepSpan + ": " + v.prepWait + " frames to show)" : "") + spreadText(v) + " (1 = full resolution)" + (dynamicMaxSpan() > 1 ? " [dynamic x" + data.dynamicMin * data.dynamicMin + "-x" + data.density * data.density + "]" : plugin.cfg().lodEnabled ? "" : " [lod off]"));
             l.add("frames shown to viewer: " + (v.hidden.length - hid) + " / " + v.hidden.length + (data.density > 1 && plugin.cfg().hideEmptyFrames ? "" : " (hiding off)"));
         }
         if (data.density > 1 && plugin.cfg().hideEmptyFrames) {

@@ -41,6 +41,10 @@ render:
   # A tile that stays outside the cone for this many render jobs is blanked, so its (now useless) item frame gets hidden
   # (needs hide-empty-frames). 0 = keep the stale picture and the frame. Turning back to a blanked tile shows it a moment late.
   view-cone-blank-jobs: 8
+  # A dynamic box's quality switch (either way) would send the pictures of up to a thousand maps (10-16 MB) to the client in one
+  # frame, which shows as a hitch. With this set, each render job switches this many maps' worth of face blocks (the middle of the
+  # view first); the rest keep their old picture, still updated, until their turn. 0 = switch everything at once.
+  lod-switch-spread-maps: 96
   # Supersampling per axis (1-4). 2 = 4 samples per map pixel. Higher = smoother edges/textures, slower.
   supersampling: 2
   # While the viewer moves faster than motion-speed (blocks/s), render with at most this many samples per axis
