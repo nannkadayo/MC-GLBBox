@@ -86,6 +86,11 @@ public final class MapStore {
             // x4 upscale mode: whatever the picture is, the first 8 pixels tell the resource pack's shader where this map goes
             byte[] ctl = box.controlFor(vs, idx);
             if (ctl != null) for (int k = 0; k < ctl.length; k++) canvas.setPixel(k, 0, ctl[k]);
+            if (vs != null) { // debug (opt lodtrace): check what vanilla's refresh puts on the client
+                byte[] composed = b.clone();
+                if (ctl != null) System.arraycopy(ctl, 0, composed, 0, ctl.length);
+                box.traceRendered(vs, idx, composed, vs.lastSent[idx], ctl);
+            }
         }
     }
 }

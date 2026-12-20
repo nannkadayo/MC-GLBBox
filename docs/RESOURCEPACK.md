@@ -168,6 +168,7 @@ resource-pack-prompt={"text":"GLBBox のアップスケール表示に必要で�
 | `render.frame-toggles-per-tick` | `300` | 1 tick・1人あたりに、表示する額縁の上限(隠すのは、その半分)。小さいと、サーバーの引っかかりが減るが、別の面へ回り込んだときの額縁が、揃うまでに時間がかかる |
 | `render.adaptive-rate` | `false` | クライアントが遅れたら(ティック終了の通知が遅れたら)、更新を自動で落とす。更新が溜まって「遅れて超高速で追いつく」のを防ぐ。`/glbbox opt adapt on` |
 | `render.parallax` | `0`(オフ) | 更新の間も、地図をクライアントで実際のカメラへ寄せる(視差補正)。ヘッダーに、描いた視点などを 11 ピクセル足す。パックの更新が必要(`/glbbox opt parallax on`) |
+| `render.focus` | `false` | 実験的。近づいて小さく映る範囲だけ、面の余った額縁で細かくする。ヘッダーに、別のセルへ置くための 4 ピクセルの拡張(`0x6`、du + 8、dv + 8、XOR)を、借りた額縁の地図にだけ足す。パックの更新が必要。`focus-max-density`(最も細かい格子、既定 12)、`focus-reach`(額縁を離せるセル数、既定 2)。dynamic の箱には働かない |
 | `render.bundle-updates` | `false` | 1 回の描画ジョブの地図を、バンドルパケット 1 つで送る。クライアントが全部を同時に適用するので、一部のタイルだけ遅れて欠けるのを防ぐ(`/glbbox opt bundle on`) |
 | `render.max-inflight-kb` | `4096`(0 で無制限) | 接続に渡したが、まだソケットへ流れていない地図データの上限(KB)。超えている間は、そのプレイヤーの描画を始めない。送りすぎで `keepalive timeout` 切断になるのを防ぐ(`/glbbox opt inflight`) |
 | `render.client-lag-limit` | `0`(OFF) | クライアントが、ping の答えをこの時間(ms)より遅れて返す間は、描画を始めない。遅れて、超高速で追いつくのを防ぐ。目安は 80(`/glbbox opt lag 80`) |

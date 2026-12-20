@@ -95,6 +95,43 @@ public final class FaceGeometry {
         return p;
     }
 
+    /**
+     * A window onto this face: {@code wc x hr} whole block cells starting at cell (c0, r0) (along the map's right / down axes),
+     * laid out with {@code k2} maps per block. Tile (tc, tr) of the result sits where this face's tile would, only the grid is
+     * different; the orientation settings are the same. Used by focus mode to put more maps on the part of a face that shows something.
+     */
+    public FaceGeometry window(int k2, int c0, int r0, int wc, int hr) {
+        FaceGeometry w = new FaceGeometry(index, name, size, k2, dx, dy, dz, baseR, baseDn);
+        w.rotate = rotate;
+        w.mirror = mirror;
+        w.recompute();
+        w.cols = wc * k2;
+        w.rows = hr * k2;
+        w.origin[w.rAxis] += w.rSign * c0;
+        w.origin[w.cAxis] += w.cSign * r0;
+        return w;
+    }
+
+    /**
+     * A window of {@code wt x ht} tiles of a {@code k2} maps-per-block grid that starts at tile (t0c, t0r) of that grid (counted from the
+     * face's top-left corner), not necessarily on a block boundary. Tile (tc, tr) of the result is tile (t0c + tc, t0r + tr) of the grid.
+     */
+    public FaceGeometry tileWindow(int k2, int t0c, int t0r, int wt, int ht) {
+        FaceGeometry w = new FaceGeometry(index, name, size, k2, dx, dy, dz, baseR, baseDn);
+        w.rotate = rotate;
+        w.mirror = mirror;
+        w.recompute();
+        w.cols = wt;
+        w.rows = ht;
+        w.origin[w.rAxis] += w.rSign * (double) t0c / k2;
+        w.origin[w.cAxis] += w.cSign * (double) t0r / k2;
+        return w;
+    }
+
+    /** Block cells across / down this face (along the map's right / down axes). */
+    public int cellCols() { return size[rAxis]; }
+    public int cellRows() { return size[cAxis]; }
+
     /** Unit vectors (box-local) of the face as seen from outside: {right, up, outward normal}; right x up = normal. */
     public int[][] basis() {
         int[] right = new int[3], up = new int[3], n = {dx, dy, dz};

@@ -22,8 +22,11 @@
 //     fraction of a block is -CameraOffset. (View bobbing is not part of it: with it on, the picture sways a little as you walk.) With a perfect server estimate the shift is zero. The weights (0..15 = 0..1) scale the
 //     sliding along the face's right (U) and down (V) axes: the server lowers one when the eye is outside the box along that
 //     axis, because the neighbouring face is then visible and sliding this face towards or away from it would open a gap.
+//   * Optional relocation extension, four more texels right after the header (before the parallax extension): 0x6 | du + 8 | dv + 8 | xor.
+//     The map is drawn du block cells to the right and dv cells down of the cell its frame hangs in, on the same display face.
+//     0x7 | du + 8 | dv + 8 | dn + 8 | xor (five texels) also moves it dn cells along the face's normal: a frame of another face of the box.
 //   * Maps without a valid control block (every vanilla map) are drawn exactly as before.
-// The fragment shader replaces the control texels (ctlFlag of them: 9, 12, +9 with the parallax extension) by the row below.
+// The fragment shader replaces the control texels (ctlFlag of them: 9, 12, +4 or 5 with the relocation, +11 with the parallax extension) by the row below.
 
 #if !defined(IS_GUI) && !defined(IS_SEE_THROUGH)
 #include <minecraft:fog.glsl>
@@ -174,8 +177,8 @@ bool parallaxShift(vec3 blockCentre, vec3 vtx, int disp, int at, out vec3 shift)
 // extension), 0 when the map carries no valid control block.
 vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
     flag = 0.0;
-    if (color.r < 0.999 || color.g < 0.999 || color.b < 0.999 || color.a < 0.999) return vec3(0.0);
     if ((uv.x != 0.0 && uv.x != 1.0) || (uv.y != 0.0 && uv.y != 1.0)) return vec3(0.0);
+    if (color.r < 0.999 || color.g < 0.999 || color.b < 0.999 || color.a < 0.999) return vec3(0.0);
     int f = frameFacing(pos);
     if (f < 0) return vec3(0.0);
 
@@ -186,7 +189,8 @@ vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
         if (n[k] < 0) return vec3(0.0);
         if (k < 8) sum ^= n[k];
     }
-    if (n[0] != 10 || n[1] != 5 || n[2] != 12 || n[8] != sum) return vec3(0.0);
+    if (n[0] != 10 || n[1] != 5 || n[2] != 12) return vec3(0.0);
+    if (n[8] != sum) return vec3(0.0);
     int disp = n[3], cells = n[4], gi = n[5], gj = n[6], span = n[7];
     float ctl = 9.0;
     if (cells == 0) {
@@ -212,8 +216,34 @@ vec3 mapControlOffset(vec3 pos, vec4 color, vec2 uv, out float flag) {
         + FACE_U[disp] * ((float(gi) + 0.5 * sp) * inv - 0.5) + FACE_V[disp] * ((float(gj) + 0.5 * sp) * inv - 0.5)
         + (FACE_U[disp] * (uv.x - 0.5) + FACE_V[disp] * (uv.y - 0.5)) * inv * sp;
     vec3 off = target - current;
+    // Optional relocation extension (4 texels after the header): 0x6 | du + 8 | dv + 8 | xor. The map is drawn du cells to the right and
+    // dv cells down (along the display face's U / V axes) of the block cell its frame hangs in: a frame can stand in for a picture
+    // elsewhere on the same face (focus mode).
+    vec3 rel = vec3(0.0);                          // how far the picture's block cell is from the one the frame hangs in
+    int ra = nibbleOf(texelFetch(Sampler0, ivec2(int(ctl), 0), 0));
+    if (ra == 6) {
+        int rb = nibbleOf(texelFetch(Sampler0, ivec2(int(ctl) + 1, 0), 0));
+        int rc = nibbleOf(texelFetch(Sampler0, ivec2(int(ctl) + 2, 0), 0));
+        int rd = nibbleOf(texelFetch(Sampler0, ivec2(int(ctl) + 3, 0), 0));
+        if (rb >= 0 && rc >= 0 && rd == (6 ^ rb ^ rc)) {
+            rel = FACE_U[disp] * float(rb - 8) + FACE_V[disp] * float(rc - 8);
+            off += rel;
+            ctl += 4.0;
+        }
+    } else if (ra == 7) {
+        // the same, also dn cells along the display face's normal (a frame of another face of the box): 0x7 | du + 8 | dv + 8 | dn + 8 | xor
+        int rb = nibbleOf(texelFetch(Sampler0, ivec2(int(ctl) + 1, 0), 0));
+        int rc = nibbleOf(texelFetch(Sampler0, ivec2(int(ctl) + 2, 0), 0));
+        int rd = nibbleOf(texelFetch(Sampler0, ivec2(int(ctl) + 3, 0), 0));
+        int re = nibbleOf(texelFetch(Sampler0, ivec2(int(ctl) + 4, 0), 0));
+        if (rb >= 0 && rc >= 0 && rd >= 0 && re == (7 ^ rb ^ rc ^ rd)) {
+            rel = FACE_U[disp] * float(rb - 8) + FACE_V[disp] * float(rc - 8) + FACE_DIR[disp] * float(rd - 8);
+            off += rel;
+            ctl += 5.0;
+        }
+    }
     vec3 shift;
-    if (parallaxShift(pos - current, pos + off, disp, int(ctl), shift)) {
+    if (parallaxShift(pos - current + rel, pos + off, disp, int(ctl), shift)) {
         ctl += 11.0;
         off += shift;
     }

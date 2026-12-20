@@ -8,6 +8,14 @@ The maps then behave like a window: the model appears to float inside the box, a
 
 [日本語 README](README.md) · [Guide (commands and settings)](docs/GUIDE.en.md) · [How it works (Japanese)](docs/HOW_IT_WORKS.md) · [Upscale resource pack manual](docs/RESOURCEPACK.en.md)
 
+> **⚠ Temporary workaround (item frame culling)**
+>
+> With some settings, Minecraft's built-in item frame culling can cut off part of the picture when you get close to a box.
+> If that happens, load the `mapnocull` mod in `tools/` with Fabric to turn culling off.
+> Its source is not published, but it is a very simple mod: have an AI or a decompiler read it and you should find nothing suspicious.
+>
+> This is only a **stopgap**: in theory it can also be fixed without any mod by arranging the frames more cleverly.
+
 ```
         eye E ·
               ╲  ← each map pixel is the colour where the ray from E through that pixel hits the model

@@ -138,6 +138,12 @@ public final class BoxRuntime {
             this.key = s.key; this.span = s.span; this.geo = s.geo; this.base = s.base; this.fineIdx = s.fineIdx; this.isRep = s.isRep; this.control = s.control;
             for (int i = 0; i < views.length; i++) views[i] = new FaceView(s.geo[i]);
         }
+
+        /** FOCUS: a level made of the windows of one viewer's plans (see {@link Focus}); the faces without a plan keep their geometry. */
+        Lod(FaceGeometry[] geo, int[] base, int[] fineIdx, boolean[] isRep, byte[][] control) {
+            this.key = -1; this.span = 1; this.geo = geo; this.base = base; this.fineIdx = fineIdx; this.isRep = isRep; this.control = control;
+            for (int i = 0; i < views.length; i++) views[i] = new FaceView(geo[i]);
+        }
     }
 
     private final java.util.concurrent.ConcurrentHashMap<Integer, LodShared> lodCache = new java.util.concurrent.ConcurrentHashMap<>();
@@ -252,7 +258,7 @@ public final class BoxRuntime {
         int want = tgt;
         int dyn = dynamicMaxSpan(); // dynamic boxes switch their quality by distance whatever render.lod says
         boolean mixed = MixedLod.applies(data); // MIXED-LOD
-        boolean on = !(data.density <= 1 || !(dyn > 1 || mixed || cfg.lodEnabled) || !cfg.hideEmptyFrames || data.debug);
+        boolean on = !(data.density <= 1 || !(dyn > 1 || mixed || cfg.lodEnabled) || !cfg.hideEmptyFrames || data.debug || focusActive());
         if (!on) {
             want = 1;
         } else if (mixed) { // MIXED-LOD
@@ -310,7 +316,7 @@ public final class BoxRuntime {
         vs.transFrom = vs.lod; // may be null (full resolution)
         vs.transActive = true;
         vs.lod = to;
-        if (to != null) for (int idx = 0; idx < vs.idle.length; idx++) if (!to.isRep[idx]) vs.idle[idx] = 0; // their frames stay until their block has switched
+        if (to != null) for (int idx = 0; idx < faceBase[FaceGeometry.FACES]; idx++) if (!to.isRep[idx]) vs.idle[idx] = 0; // their frames stay until their block has switched
         vs.wantsRender = true;
         return true;
     }
@@ -353,16 +359,20 @@ public final class BoxRuntime {
             // the maps that no longer stand in for anything are blanked by the next job, in the same bundle as the new pictures
             // (blanking them first would leave holes until the new pictures arrive); their frames stay until then
             vs.blankPending = true;
-            for (int idx = 0; idx < vs.idle.length; idx++) if (!nl.isRep[idx]) vs.idle[idx] = 0;
+            for (int idx = 0; idx < faceBase[FaceGeometry.FACES]; idx++) if (!nl.isRep[idx]) vs.idle[idx] = 0;
         }
     }
 
     /** The header pixels that belong in map {@code idx} for this viewer. */
     public byte[] controlFor(ViewerState vs, int idx) {
+        if (vs != null) { // FOCUS: a frame that carries a plan's picture has the plan's header (with the relocation), not its own
+            Lod fl = vs.flod;
+            if (fl != null && idx >= 0 && idx < fl.control.length && fl.control[idx] != null) return fl.control[idx];
+        }
         Lod l = vs == null ? null : vs.lod;
         if (vs != null && vs.transActive) { // LOD-SPREAD: a block that has not switched yet is still at the old level
             boolean[] done = vs.transDone;
-            if (done != null && idx >= 0 && idx < vs.lastSent.length && !done[unitOfNear(idx)]) l = vs.transFrom;
+            if (done != null && idx >= 0 && idx < faceBase[FaceGeometry.FACES] && !done[unitOfNear(idx)]) l = vs.transFrom;
         }
         if (l != null && idx >= 0 && idx < l.control.length && l.control[idx] != null) return l.control[idx];
         return controlPixels(idx);
@@ -418,6 +428,13 @@ public final class BoxRuntime {
         double lastSurf = Double.NaN, closing;
         long lastSurfNanos;
         final java.util.HashMap<Integer, Lod> lods = new java.util.HashMap<>();
+        /** FOCUS (render job thread only): the plan of each face (null = the face is drawn as usual), the level that draws them, which faces they are. */
+        final Focus.Plan[] fplan = new Focus.Plan[FaceGeometry.FACES];
+        final long[] fkey = new long[FaceGeometry.FACES];
+        final long[] fsince = new long[FaceGeometry.FACES]; // per face: since when a clearly finer focus grid has been possible
+        volatile Lod flod; // read by the main thread too (controlFor)
+        int[] fowner; // per frame: the face whose plan holds it, or -1
+        volatile boolean[] fmask = new boolean[FaceGeometry.FACES];
         volatile Sample sample;
         /** Client lag limit: the last measured lag, and how many times a job was held back for this viewer. */
         volatile double clientLagMs;
@@ -471,6 +488,7 @@ public final class BoxRuntime {
         unitBase = ub;
         unitCols = uc;
         geo = g;
+        focusIx = null; // the frames it indexes may have changed
         controlPixels = null;
         lodCache.clear();
         for (ViewerState v : viewers.values()) { v.lod = null; v.transActive = false; v.transFrom = null; v.transDone = null; v.lods.clear(); v.prepSpan = 0; v.blankPending = false; }
@@ -1261,6 +1279,282 @@ public final class BoxRuntime {
         return p;
     }
 
+    // ------------------------------------------------------------------ focus
+
+    /** FOCUS: is it on for this box (an upscaled box, not dynamic: the two are separate ways to spend the same frames)? */
+    private boolean focusActive() {
+        return plugin.cfg().focus && data.density > 1 && !dynamicActive();
+    }
+
+    /**
+     * Debug (opt lodtrace): is the control block at the top-left of a map picture one the shader will accept? Mirrors text.vsh:
+     * base header (9 texels, checksum), optional relocation (0x6 / 0x7), optional parallax (0x3). Returns null when it is valid,
+     * else what is wrong, with the texel position.
+     */
+    static String headerProblem(byte[] d) {
+        if (d == null || d.length < 128) return "no picture";
+        int[] n = new int[9];
+        int sum = 0;
+        for (int k = 0; k < 9; k++) {
+            n[k] = dev.glbbox.render.ControlBlock.nibbleOfPalette(d[k]);
+            if (n[k] < 0) return "texel " + k + " is not a palette nibble (value " + (d[k] & 0xFF) + ")";
+            if (k < 8) sum ^= n[k];
+        }
+        if (n[0] != 10 || n[1] != 5 || n[2] != 12) return "bad magic " + n[0] + "," + n[1] + "," + n[2];
+        if (n[8] != sum) return "bad checksum (" + n[8] + " != " + sum + ")";
+        int at = 9;
+        if (n[4] == 0) {
+            int e0 = dev.glbbox.render.ControlBlock.nibbleOfPalette(d[9]);
+            int e1 = dev.glbbox.render.ControlBlock.nibbleOfPalette(d[10]);
+            int e2 = dev.glbbox.render.ControlBlock.nibbleOfPalette(d[11]);
+            if (e0 < 0 || e1 <= 0 || e2 != (e0 ^ e1 ^ 14)) return "bad extended header (texels 9..11)";
+            at = 12;
+        }
+        int ra = dev.glbbox.render.ControlBlock.nibbleOfPalette(d[at]);
+        if (ra == 6 || ra == 7) {
+            int cnt = ra == 6 ? 4 : 5;
+            int x = 0;
+            for (int k = 0; k < cnt - 1; k++) {
+                int v = dev.glbbox.render.ControlBlock.nibbleOfPalette(d[at + k]);
+                if (v < 0) return "relocation texel " + (at + k) + " is not a palette nibble";
+                x ^= v;
+            }
+            if (dev.glbbox.render.ControlBlock.nibbleOfPalette(d[at + cnt - 1]) != x)
+                return "relocation 0x" + ra + " at texel " + at + " has a bad checksum (the shader skips it and shows its texels)";
+            at += cnt;
+        }
+        if (dev.glbbox.render.ControlBlock.nibbleOfPalette(d[at]) == dev.glbbox.render.ControlBlock.PAR_MAGIC) {
+            int x = 0;
+            for (int k = 0; k < 10; k++) {
+                int v = dev.glbbox.render.ControlBlock.nibbleOfPalette(d[at + k]);
+                if (v < 0) return "parallax texel " + (at + k) + " is not a palette nibble";
+                x ^= v;
+            }
+            if (dev.glbbox.render.ControlBlock.nibbleOfPalette(d[at + 10]) != x) return "parallax at texel " + at + " has a bad checksum";
+        }
+        return null;
+    }
+
+    /** Debug (opt lodtrace): the header texels as nibbles, e.g. "A5C1 ..." (- = not a palette colour), for the first {@code n} texels. */
+    static String headerText(byte[] d, int n) {
+        if (d == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        for (int k = 0; k < n && k < d.length; k++) {
+            int v = dev.glbbox.render.ControlBlock.nibbleOfPalette(d[k]);
+            sb.append(v < 0 ? '-' : Character.toUpperCase(Character.forDigit(v, 16)));
+        }
+        return sb.toString();
+    }
+
+    /** Debug (opt lodtrace), main thread: what PlayerRenderer.render composes for map idx, checked against what was last sent. */
+    void traceRendered(ViewerState vs, int idx, byte[] composed, byte[] lastSent, byte[] ctl) {
+        if (!plugin.cfg().lodTrace || !focusActive()) return;
+        String prob = headerProblem(composed);
+        int stable = ctl == null ? 0 : dev.glbbox.render.ControlBlock.parStart(ctl);
+        if (ctl != null && stable < 0) stable = ctl.length; // the parallax texels are not compared: they change every job
+        boolean differs = lastSent != null && composed != null && stable > 0 && lastSent.length >= stable
+                && !Arrays.equals(composed, 0, stable, lastSent, 0, stable);
+        if (prob == null && !differs) return;
+        plugin.getLogger().info("[focustrace] " + data.name + " map " + idx + " (face " + faceOfIdx(idx) + ") vanilla render: "
+                + (prob != null ? "INVALID header: " + prob : "header differs from last sent")
+                + "\n    composed " + headerText(composed, 32) + "\n    lastSent " + headerText(lastSent, 32));
+    }
+
+    private int faceOfIdx(int idx) {
+        for (int f = FaceGeometry.FACES - 1; f >= 0; f--) if (idx >= faceBase[f]) return f;
+        return -1;
+    }
+
+    private static boolean startsWith(byte[] a, byte[] prefix) {
+        if (a == null || a.length < prefix.length) return false;
+        for (int i = 0; i < prefix.length; i++) if (a[i] != prefix[i]) return false;
+        return true;
+    }
+
+    private volatile Focus.Index focusIx;
+
+    private Focus.Index focusIndex() {
+        Focus.Index ix = focusIx;
+        if (ix == null) focusIx = ix = new Focus.Index(geo, faceBase);
+        return ix;
+    }
+
+    /**
+     * FOCUS (render job thread): brings the viewer's per-face plans up to date for this eye. A plan is kept while the model still
+     * fits its window and a finer grid would not be much better, so frames are not shuffled on every job; a plan that borrows the
+     * frames of a face that has come into view is dropped. Whenever a plan changes, the frames whose picture changes get a full
+     * update and the ones that no longer carry anything are blanked in the same job.
+     *
+     * @return the level that draws the faces that have a plan ({@code vs.fmask} says which), or null when none has one
+     */
+    private Lod focusUpdate(ViewerState vs, double[] eye, double[] look, double[] bmin, double[] bmax, float[] pts, int npts, java.util.Collection<Patch> out) {
+        final RenderConfig cfg = plugin.cfg();
+        final int n = data.density;
+        final Focus.Index ix = focusIndex();
+        if (vs.fowner == null) { vs.fowner = new int[ix.total]; Arrays.fill(vs.fowner, -1); }
+        final int[] owner = vs.fowner;
+        final boolean[] before = new boolean[ix.total];
+        for (Focus.Plan p : vs.fplan) if (p != null) for (int h : p.host) before[h] = true;
+        final boolean changed = Focus.update(ix, n, eye, look, bmin, bmax, pts, npts, cfg.focusMaxDensity, cfg.focusDetail, cfg.focusRefDistance, cfg.focusReach, vs.fplan, vs.fkey, vs.fsince, System.currentTimeMillis(), owner);
+        if (changed && cfg.lodTrace) {
+            StringBuilder sb = new StringBuilder("[focustrace] " + data.name + " plans changed, eye " + String.format(java.util.Locale.ROOT, "%.2f,%.2f,%.2f", eye[0], eye[1], eye[2]) + ":");
+            for (FaceGeometry g : geo) {
+                Focus.Plan p = vs.fplan[g.index];
+                sb.append("\n    face ").append(g.index).append(": ");
+                if (p == null) { sb.append("none"); continue; }
+                int nOwn = 0, nLent = 0;
+                for (int h : p.host) if (ix.faceOf[h] == g.index) nOwn++; else nLent++;
+                sb.append(p.f).append(" maps/block, window ").append(p.t0c).append(',').append(p.t0r).append(' ').append(p.wt).append('x').append(p.ht)
+                        .append(", ").append(p.host.length).append(" maps (").append(nOwn).append(" own frames, ").append(nLent).append(" lent), lenders 0b")
+                        .append(Integer.toBinaryString(p.lenders));
+            }
+            plugin.getLogger().info(sb.toString());
+        }
+        if (changed) {
+            final boolean[] after = new boolean[ix.total];
+            for (Focus.Plan p : vs.fplan) {
+                if (p == null) continue;
+                for (int t = 0; t < p.host.length; t++) { // a frame that now draws another part of the picture needs all of it again
+                    int idx = p.host[t];
+                    after[idx] = true;
+                    if (!startsWith(vs.lastSent[idx], p.header[t])) vs.needFull[idx] = true;
+                }
+            }
+            for (int idx = 0; idx < ix.total; idx++) {
+                if (after[idx]) continue;
+                if (before[idx]) vs.needFull[idx] = true; // it goes back to its face's own picture
+                if (vs.fplan[ix.faceOf[idx]] != null && vs.hasContent[idx]) { // a frame of a face in focus with nothing to carry any more
+                    vs.needFull[idx] = true;
+                    Patch bp = prepareTile(vs, idx, null, controlPixels(idx));
+                    if (bp != null) out.add(bp);
+                }
+            }
+            boolean any = false;
+            boolean[] mask = new boolean[FaceGeometry.FACES];
+            FaceGeometry[] lg = new FaceGeometry[FaceGeometry.FACES];
+            for (FaceGeometry g : geo) {
+                Focus.Plan p = vs.fplan[g.index];
+                mask[g.index] = p != null;
+                lg[g.index] = p != null ? p.geo : g;
+                any |= p != null;
+            }
+            vs.fmask = mask;
+            if (!any) {
+                vs.flod = null;
+            } else {
+                int[] lb = FaceGeometry.faceBase(lg);
+                int[] fineIdx = new int[lb[FaceGeometry.FACES]];
+                boolean[] isRep = new boolean[faceBase[FaceGeometry.FACES]];
+                byte[][] control = new byte[faceBase[FaceGeometry.FACES]][];
+                for (FaceGeometry g : geo) {
+                    Focus.Plan p = vs.fplan[g.index];
+                    for (int t = 0; t < lg[g.index].tiles(); t++) {
+                        int slot = lb[g.index] + t;
+                        if (p == null) { fineIdx[slot] = faceBase[g.index] + t; continue; }
+                        fineIdx[slot] = p.host[t];
+                        isRep[p.host[t]] = true;
+                        control[p.host[t]] = p.header[t];
+                    }
+                }
+                vs.flod = new Lod(lg, lb, fineIdx, isRep, control);
+            }
+            vs.wantsRender = true;
+        }
+        return vs.flod;
+    }
+
+    /** FOCUS (render job thread): focus was switched off (or the box stopped qualifying): the faces go back to their own frames. */
+    private void focusClear(ViewerState vs) {
+        for (FaceGeometry g : geo) {
+            vs.fplan[g.index] = null;
+            vs.fkey[g.index] = 0;
+            vs.fsince[g.index] = 0;
+        }
+        if (vs.fowner != null) Arrays.fill(vs.fowner, -1);
+        Arrays.fill(vs.needFull, true); // every frame gets its own picture and header again
+        vs.flod = null;
+        vs.fmask = new boolean[FaceGeometry.FACES];
+        vs.wantsRender = true;
+    }
+
+    /**
+     * Debug: one character per map of every focus window (as the picture is laid out: left to right, top to bottom), telling what
+     * the frame that carries it is doing for this viewer. Own frame / lent frame: # / + shown with a picture, h / H hidden although
+     * it has a picture, x / X entity missing, n / N nothing sent to it yet, . / , nothing to show (empty tile).
+     */
+    /** Where the viewer's camera is and looks (eye x y z, forward x y z), or null if the player is not around. */
+    private double[] camera(ViewerState v) {
+        org.bukkit.entity.Player pl = org.bukkit.Bukkit.getPlayer(v.id);
+        if (pl == null || !pl.isOnline()) return null;
+        org.bukkit.Location l = pl.getEyeLocation();
+        Vector d = l.getDirection();
+        return new double[]{l.getX(), l.getY(), l.getZ(), d.getX(), d.getY(), d.getZ()};
+    }
+
+    /**
+     * Would the client skip drawing an item frame at this place? It tests the frame's own bounding box (about 0.75 blocks, grown by 0.5)
+     * against the view frustum (EntityRenderer.shouldRender), whatever the shader does with the picture afterwards. An estimate: 70 degrees
+     * vertical field of view, 16:9, and a cube instead of the flat box (so it errs towards "visible").
+     */
+    private static boolean culledByClient(double[] cam, org.bukkit.Location at) {
+        double fx = cam[3], fy = cam[4], fz = cam[5];
+        double rx = -fz, rz = fx, rl = Math.sqrt(rx * rx + rz * rz);
+        if (rl < 1e-6) { rx = 1; rz = 0; rl = 1; }
+        rx /= rl; rz /= rl;
+        // up = right x forward (right has no y part)
+        double ry0 = 0, ux, uy, uz;
+        ux = ry0 * fz - rz * fy;
+        uy = rz * fx - rx * fz;
+        uz = rx * fy - ry0 * fx;
+        final double tanV = Math.tan(Math.toRadians(35)), tanH = tanV * 16.0 / 9.0, h = 0.375 + 0.5;
+        int out = 0, nearOut = 0, leftOut = 0, rightOut = 0, topOut = 0, botOut = 0;
+        for (int i = 0; i < 8; i++) {
+            double dx = at.getX() + ((i & 1) == 0 ? -h : h) - cam[0], dy = at.getY() + ((i & 2) == 0 ? -h : h) - cam[1], dz = at.getZ() + ((i & 4) == 0 ? -h : h) - cam[2];
+            double z = dx * fx + dy * fy + dz * fz, x = dx * rx + dz * rz, y = dx * ux + dy * uy + dz * uz;
+            if (z < 0.05) nearOut++;
+            if (x > z * tanH) rightOut++;
+            if (x < -z * tanH) leftOut++;
+            if (y > z * tanV) topOut++;
+            if (y < -z * tanV) botOut++;
+        }
+        return nearOut == 8 || rightOut == 8 || leftOut == 8 || topOut == 8 || botOut == 8;
+    }
+
+    private List<String> focusMapLines(ViewerState v) {
+        List<String> out = new ArrayList<>();
+        Entity[] fe = frameEntities(false);
+        final double[] cam = camera(v);
+        for (Focus.Plan p : v.fplan) {
+            if (p == null) continue;
+            out.add("  focus map, face " + p.face + " (" + p.wt + " x " + p.ht + " maps; # + shown, h H hidden, x X no entity, n N not sent, . , empty; capital/symbol = lent frame"
+                    + (cam == null ? "" : "; c C = shown, but the frame itself is outside the screen, so the client does not draw it (estimate: 70 degrees, 16:9)") + "):");
+            int[] cnt = new int[6];
+            for (int r = 0; r < p.ht; r++) {
+                StringBuilder sb = new StringBuilder("   ");
+                for (int c = 0; c < p.wt; c++) {
+                    int h = p.host[r * p.wt + c];
+                    boolean own = focusIndex().faceOf[h] == p.face;
+                    Entity e = fe == null || h >= fe.length ? null : fe[h];
+                    int k = e == null || !e.isValid() ? 2 : v.lastSent[h] == null ? 3 : !v.hasContent[h] ? 4 : v.hidden[h] ? 1 : 0;
+                    boolean culled = k == 0 && cam != null && e != null && culledByClient(cam, e.getLocation());
+                    if (culled) { cnt[5]++; sb.append(own ? 'c' : 'C'); continue; }
+                    cnt[k]++;
+                    sb.append(own ? "#hxn.".charAt(k) : "+HXN,".charAt(k));
+                }
+                out.add(sb.toString());
+            }
+            out.add(String.format("   shown %d, hidden-with-picture %d, no entity %d, not sent %d, empty %d%s", cnt[0], cnt[1], cnt[2], cnt[3], cnt[4],
+                    cam == null ? "" : ", outside the screen " + cnt[5]));
+        }
+        return out;
+    }
+
+    private String focusText(ViewerState v) {
+        StringBuilder sb = new StringBuilder();
+        for (Focus.Plan p : v.fplan) if (p != null) sb.append(sb.length() == 0 ? "" : "; ").append(p.text());
+        return sb.length() == 0 ? "(no face has a finer grid now)" : sb.toString();
+    }
+
     // ------------------------------------------------------------------ render job (worker threads)
 
     /** What one render job shares between its per-level passes. */
@@ -1316,7 +1610,10 @@ public final class BoxRuntime {
                 }
             }
             if (wanted == null) continue;
-            for (boolean w : wanted) if (w) jc.tileCount[0]++;
+            int nWanted = 0;
+            for (boolean w : wanted) if (w) nWanted++;
+            if (nWanted == 0) continue; // everything this pass may draw on the face is out of view (or filtered out)
+            jc.tileCount[0] += nWanted;
             jc.faceTasks.add(ForkJoinTask.adapt(() -> {
                 fv.project(st.soup);
                 fv.bin(st.soup, wanted);
@@ -1404,7 +1701,7 @@ public final class BoxRuntime {
         }
         if (cand.isEmpty()) {
             // done: a block still at the old level is out of view; it is sent in full when it comes back into view
-            for (int idx = 0; idx < vs.lastSent.length; idx++) if (!done[unitOfNear(idx)]) vs.needFull[idx] = true;
+            for (int idx = 0; idx < faceBase[FaceGeometry.FACES]; idx++) if (!done[unitOfNear(idx)]) vs.needFull[idx] = true;
             vs.transActive = false;
             vs.transFrom = null;
             vs.transDone = null;
@@ -1470,6 +1767,20 @@ public final class BoxRuntime {
             }
             final dev.glbbox.gpu.GpuRenderer.Frame gpuFrame = frameHolder[0];
             final JobCtx jc = new JobCtx(st, rp, gen, gg, fb, gpuR, gpuFrame, patches, faceTasks, tileCount, blankJobs);
+            // FOCUS: the box the model fits in (box-local), to tell which block cells of a face can show anything
+            double[] fmin = null, fmax = null;
+            if (focusActive() && st.soup.vcount > 0) {
+                fmin = new double[]{Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE};
+                fmax = new double[]{-Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE};
+                final float[] sp = st.soup.pos;
+                for (int i = 0, n3 = st.soup.vcount * 3; i < n3; i += 3) {
+                    for (int a = 0; a < 3; a++) {
+                        double v = sp[i + a];
+                        if (v < fmin[a]) fmin[a] = v;
+                        if (v > fmax[a]) fmax[a] = v;
+                    }
+                }
+            }
             for (EyeSnap e : eyes) {
                 final ViewerState vs = e.vs;
                 // debug (quality mindist): one virtual eye for ALL faces, kept off the box, so faces seen together still join up
@@ -1477,11 +1788,22 @@ public final class BoxRuntime {
                         data.sx, data.sy, data.sz, data.minEyeDist);
                 final double cone = dev.glbbox.render.ViewCone.halfAngle(coneFar, coneNear, ccfg.coneNearDistance,
                         dev.glbbox.render.ViewCone.distToBox(e.ex, e.ey, e.ez, data.sx, data.sy, data.sz), vs.turn);
+                if (fmin != null) { // FOCUS: faces that only show something in a few cells get a finer grid there
+                    final Lod fl = focusUpdate(vs, renderEye, new double[]{e.lx, e.ly, e.lz}, fmin, fmax, st.soup.pos, st.soup.vcount, patches);
+                    if (fl != null) {
+                        final boolean[] fm = vs.fmask;
+                        renderLevel(jc, e, renderEye, cone, fl, (f, t) -> fm[f]);
+                        final int[] fo = vs.fowner;
+                        renderLevel(jc, e, renderEye, cone, null, (f, t) -> !fm[f] && fo[fb[f] + t] < 0); // not the frames a plan has taken
+                        continue;
+                    }
+                }
+                if (fmin == null && vs.flod != null) focusClear(vs);
                 final Lod tf = vs.transFrom;               // LOD-SPREAD: the level the blocks not yet switched are still at
                 final boolean[] done = vs.transDone;
                 final Lod lod = vs.lod; // level of detail for this viewer in this job (null = full resolution)
                 if (lod != null && vs.blankPending) {
-                    for (int idx = 0; idx < vs.lastSent.length; idx++) {
+                    for (int idx = 0; idx < faceBase[FaceGeometry.FACES]; idx++) {
                         if (lod.isRep[idx] || !vs.hasContent[idx]) continue;
                         Patch bp = prepareTile(vs, idx, null, controlPixels(idx));
                         if (bp != null) patches.add(bp);
@@ -1576,6 +1898,20 @@ public final class BoxRuntime {
         d = withControl(d, ctl); // x4 upscale mode: the control block must survive every update, even of a clear tile
         byte[] last = vs.lastSent[idx];
         boolean full = vs.needFull[idx];
+        if (plugin.cfg().lodTrace && ctl != null && focusActive()) {
+            String prob = headerProblem(d);
+            if (prob != null) {
+                plugin.getLogger().info("[focustrace] " + data.name + " map " + idx + " (face " + faceOfIdx(idx) + ") about to be SENT with an invalid header: "
+                        + prob + "\n    sending  " + headerText(d, 32) + "\n    ctl      " + headerText(ctl, 32) + (full ? "  (full)" : "  (diff)"));
+            }
+            // the parallax texels change every job and travel apart: only the base header and the relocation count here
+            int stable = dev.glbbox.render.ControlBlock.parStart(ctl);
+            stable = stable >= 0 ? stable : ctl.length;
+            if (!full && last != null && d != null && !Arrays.equals(d, 0, stable, last, 0, stable)) {
+                plugin.getLogger().info("[focustrace] " + data.name + " map " + idx + " (face " + faceOfIdx(idx) + ") header changed but needFull is not set (a diff may hold it back)"
+                        + "\n    new  " + headerText(d, 32) + "\n    last " + headerText(last, 32));
+            }
+        }
         if (d == null && last == null) {
             vs.needFull[idx] = false;
             return null;
@@ -1608,7 +1944,12 @@ public final class BoxRuntime {
             }
             if (maxX < 0) return null;
             // a tiny change is not worth a whole texture rebuild on the client: keep it for a later update (the periodic full refresh catches up)
-            if (changed < plugin.cfg().minChange) return null;
+            if (changed < plugin.cfg().minChange) {
+                if (plugin.cfg().lodTrace && focusActive() && ctl != null && !Arrays.equals(b, 0, Math.min(ctl.length, 32), a, 0, Math.min(ctl.length, 32)))
+                    plugin.getLogger().info("[focustrace] " + data.name + " map " + idx + " (face " + faceOfIdx(idx) + ") header change HELD BACK by min-change (" + changed + " px)"
+                            + "\n    new  " + headerText(b, 32) + "\n    last " + headerText(a, 32));
+                return null;
+            }
             x0 = minX; y0 = minY; w = maxX - minX + 1; h = maxY - minY + 1;
             if (w != 128 || h != 128) {
                 payload = new byte[w * h];
@@ -1784,6 +2125,10 @@ public final class BoxRuntime {
             int hid = 0;
             for (boolean h : v.hidden) if (h) hid++;
             l.add("level of detail: span " + (v.lod == null ? 1 : v.lod.span) + (v.prepSpan > 0 ? " (getting ready for span " + v.prepSpan + ": " + v.prepWait + " frames to show)" : "") + spreadText(v) + " (1 = full resolution)" + (dynamicMaxSpan() > 1 ? " [dynamic x" + data.dynamicMin * data.dynamicMin + "-x" + data.density * data.density + "]" : plugin.cfg().lodEnabled ? "" : " [lod off]"));
+            if (focusActive()) {
+                l.add("focus: " + focusText(v));
+                l.addAll(focusMapLines(v));
+            }
             l.add("frames shown to viewer: " + (v.hidden.length - hid) + " / " + v.hidden.length + (data.density > 1 && plugin.cfg().hideEmptyFrames ? "" : " (hiding off)"));
         }
         if (data.density > 1 && plugin.cfg().hideEmptyFrames) {

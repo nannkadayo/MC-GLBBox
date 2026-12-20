@@ -23,6 +23,7 @@ public final class ControlBlock {
 
     // Direction of a map's right / down axis for a map shown on each display facing (shader codes), as ItemFrameRenderer draws it
     private static final int[][] EU = {{-1, 0, 0}, {1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {1, 0, 0}};
+    private static final int[][] ED = {{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, -1, 0}}; // FACE_DIR
     private static final int[][] EV = {{0, -1, 0}, {0, -1, 0}, {0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 
     /** Is k a supported grid size (maps per block along an axis)? */
@@ -61,6 +62,101 @@ public final class ControlBlock {
     public static final int PAR_MAGIC = 3;
     /** The extension's depth nibble counts in this many blocks. */
     public static final double DEPTH_UNIT = 0.25;
+
+    /** Texels of the optional relocation extension that follows the base header (before the parallax extension). */
+    public static final int RELOC_TEXELS = 4;
+    /** Texels of the relocation extension that also moves a map along the face's normal. */
+    public static final int RELOC3_TEXELS = 5;
+    /** Magic nibble of that extension. */
+    public static final int RELOC3_MAGIC = 7;
+    /** Magic nibble of the relocation extension. */
+    public static final int RELOC_MAGIC = 6;
+    /** Largest block shift (in either direction) the extension can carry: a nibble holding shift + 8. */
+    public static final int RELOC_MAX = 7;
+
+    /**
+     * Right (U) and down (V) axes, in box-local axes, of a map shown on each display facing (shader codes); the unit
+     * a relocation is counted in: whole block cells.
+     */
+    public static int uOf(int disp, int[] delta) {
+        int s = 0;
+        for (int i = 0; i < 3; i++) s += delta[i] * EU[disp][i];
+        return s;
+    }
+
+    public static int vOf(int disp, int[] delta) {
+        int s = 0;
+        for (int i = 0; i < 3; i++) s += delta[i] * EV[disp][i];
+        return s;
+    }
+
+    /** The shader's FACE_U / FACE_V / FACE_DIR of a display facing code (box-local axes). */
+    public static int[] axisU(int disp) { return EU[disp].clone(); }
+    public static int[] axisV(int disp) { return EV[disp].clone(); }
+    public static int[] axisN(int disp) { return ED[disp].clone(); }
+
+    /** Cells along the display face's outward direction (FACE_DIR). */
+    public static int nOf(int disp, int[] delta) {
+        int s = 0;
+        for (int i = 0; i < 3; i++) s += delta[i] * ED[disp][i];
+        return s;
+    }
+
+    /** Nibbles of the relocation extension: magic | du + 8 | dv + 8 | xor of the three. */
+    public static int[] relocNibbles(int du, int dv) {
+        int[] n = new int[RELOC_TEXELS];
+        n[0] = RELOC_MAGIC;
+        n[1] = Math.max(-8, Math.min(7, du)) + 8;
+        n[2] = Math.max(-8, Math.min(7, dv)) + 8;
+        n[3] = n[0] ^ n[1] ^ n[2];
+        return n;
+    }
+
+    /**
+     * A header that also tells the shader to draw the map in another block cell than the one its frame hangs in: (du, dv) cells
+     * along the display face's right / down axes. This lets a frame stand in for a picture elsewhere on the same face (focus mode).
+     * (0, 0) adds nothing. The extension sits right after the base header, before the parallax extension.
+     */
+    public static byte[] relocate(byte[] base, int du, int dv) {
+        if (base == null || (du == 0 && dv == 0)) return base;
+        int[] n = relocNibbles(du, dv);
+        byte[] b = new byte[base.length + RELOC_TEXELS];
+        System.arraycopy(base, 0, b, 0, base.length);
+        for (int k = 0; k < RELOC_TEXELS; k++) b[base.length + k] = (byte) PALETTE[n[k]];
+        return b;
+    }
+
+    /** Like {@link #relocate(byte[], int, int)}, and dn cells along the display face's normal (five texels when dn is not 0). */
+    public static byte[] relocate(byte[] base, int du, int dv, int dn) {
+        if (dn == 0) return relocate(base, du, dv);
+        if (base == null) return null;
+        int a = Math.max(-8, Math.min(7, du)) + 8, b = Math.max(-8, Math.min(7, dv)) + 8, c = Math.max(-8, Math.min(7, dn)) + 8;
+        int[] n = {RELOC3_MAGIC, a, b, c, RELOC3_MAGIC ^ a ^ b ^ c};
+        byte[] r = new byte[base.length + RELOC3_TEXELS];
+        System.arraycopy(base, 0, r, 0, base.length);
+        for (int k = 0; k < RELOC3_TEXELS; k++) r[base.length + k] = (byte) PALETTE[n[k]];
+        return r;
+    }
+
+    /**
+     * {display facing code, grid size, cell i, cell j} of tile (tc, tr) of a geometry: the same as one entry of
+     * {@link #forGeometry}, for one tile of any geometry (also a window onto a face, see {@link FaceGeometry#window}).
+     */
+    public static int[] tileHeader(FaceGeometry g, int tc, int tr) {
+        int k = g.k;
+        int disp = displayCode(g.index);
+        double[] p = g.tileCenter(tc, tr);
+        double[] off = new double[3];
+        for (int i = 0; i < 3; i++) {
+            if (i == g.nAxis) continue;
+            off[i] = p[i] - (Math.floor(p[i]) + 0.5);
+        }
+        double u = 0, v = 0;
+        for (int i = 0; i < 3; i++) { u += off[i] * EU[disp][i]; v += off[i] * EV[disp][i]; }
+        int gi = Math.max(0, Math.min(k - 1, (int) Math.floor((u + 0.5) * k)));
+        int gj = Math.max(0, Math.min(k - 1, (int) Math.floor((v + 0.5) * k)));
+        return new int[]{disp, k, gi, gj};
+    }
 
     /** Inverse of {@link #PALETTE}: the nibble a palette index stands for, or -1. */
     public static int nibbleOfPalette(byte paletteIndex) {
@@ -170,16 +266,8 @@ public final class ControlBlock {
             int disp = displayCode(g.index);
             for (int tr = 0; tr < g.rows; tr++) {
                 for (int tc = 0; tc < g.cols; tc++) {
-                    double[] p = g.tileCenter(tc, tr);
-                    double[] off = new double[3];
-                    for (int i = 0; i < 3; i++) {
-                        if (i == g.nAxis) continue;
-                        off[i] = p[i] - (Math.floor(p[i]) + 0.5); // offset from the centre of its block cell
-                    }
-                    double u = 0, v = 0;
-                    for (int i = 0; i < 3; i++) { u += off[i] * EU[disp][i]; v += off[i] * EV[disp][i]; }
-                    int gi = Math.max(0, Math.min(k - 1, (int) Math.floor((u + 0.5) * k)));
-                    int gj = Math.max(0, Math.min(k - 1, (int) Math.floor((v + 0.5) * k)));
+                    int[] th = tileHeader(g, tc, tr);
+                    int gi = th[2], gj = th[3];
                     int sub = gj * k + gi;
                     out[faceBase[g.index] + tr * g.cols + tc] = new int[]{disp, k, gi, gj, layerOf(sub), slotOf(sub)};
                 }

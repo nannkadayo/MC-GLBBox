@@ -111,6 +111,19 @@ public final class RenderConfig {
      * cells, the middle of the view first; the rest keep their old, coarser picture until their turn. 0 = switch everything at once.
      */
     public int lodSpreadMaps = 96;
+    /**
+     * FOCUS (separate from dynamic quality): when the model shrinks to a few block cells of a face, lay out its picture on a finer
+     * grid there and let the idle frames of the face carry it (header relocation), so close up it stays sharp for about the same number
+     * of maps. Needs the resource pack; upscaled boxes only. Off by default.
+     */
+    public volatile boolean focus = false;
+    /** FOCUS: the finest grid (maps per block along an axis) it may use, 2..31. */
+    public volatile int focusMaxDensity = 12;
+    /** FOCUS: how many block cells away from the cell it draws a frame may hang (the client drops frames that are far from view). */
+    public volatile int focusReach = 2;
+    /** Focus: how fine a grid is worth it, as a multiple of what the screen can show at this distance (0 = always as fine as frames allow). */
+    public volatile double focusDetail = 1.3;
+    public volatile double focusRefDistance = 1.5;
     /** Diagnostics (runtime only, not saved): log what happens around each level-of-detail switch, see BoxRuntime#trace. */
     public volatile boolean lodTrace = false;
     public int supersampling = 2;
@@ -202,6 +215,11 @@ public final class RenderConfig {
             r.coneNearDistance = Math.max(0, Math.min(32, rs.getDouble("view-cone-near-distance", 1.5)));
             r.coneBlankJobs = clampI(rs.getInt("view-cone-blank-jobs", 8), 0, 200);
             r.lodSpreadMaps = clampI(rs.getInt("lod-switch-spread-maps", 96), 0, 5000);
+            r.focus = rs.getBoolean("focus", false);
+            r.focusMaxDensity = clampI(rs.getInt("focus-max-density", 12), 2, 31);
+            r.focusReach = clampI(rs.getInt("focus-reach", 2), 0, 7);
+            r.focusDetail = Math.max(0, Math.min(4, rs.getDouble("focus-detail", 1.3)));
+            r.focusRefDistance = Math.max(0, Math.min(32, rs.getDouble("focus-ref-distance", 1.5)));
             r.supersampling = clampI(rs.getInt("supersampling", 2), 1, 4);
             r.edgeThreshold = (float) Math.max(0.05, Math.min(1.0, rs.getDouble("edge-threshold", 0.5)));
             r.mipBias = (float) rs.getDouble("mip-bias", 0.0);

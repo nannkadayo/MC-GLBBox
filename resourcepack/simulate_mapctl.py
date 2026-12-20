@@ -126,11 +126,24 @@ def shader_offset(pos, color, uv, cam_off, texels):
     tgt = [-DIR[disp][i] * MAP_REACH + U[disp][i] * ((gi + 0.5 * span) * inv - 0.5) + V[disp][i] * ((gj + 0.5 * span) * inv - 0.5)
            + (U[disp][i] * (uv[0] - 0.5) + V[disp][i] * (uv[1] - 0.5)) * inv * span for i in range(3)]
     off = [tgt[i] - cur[i] for i in range(3)]
-    sh = parallax_shift([pos[i] - cur[i] for i in range(3)], [pos[i] + off[i] for i in range(3)], disp, texels, cam_off, hl)
+    rel = [0.0, 0.0, 0.0]
+    if len(texels) > hl + 3 and nibble_of(texels[hl]) == 6:                          # relocation extension
+        rb, rc, rd = (nibble_of(texels[hl + k]) for k in (1, 2, 3))
+        if rb >= 0 and rc >= 0 and rd == (6 ^ rb ^ rc):
+            rel = [U[disp][i] * (rb - 8) + V[disp][i] * (rc - 8) for i in range(3)]
+            off = [off[i] + rel[i] for i in range(3)]
+            hl += 4
+    elif len(texels) > hl + 4 and nibble_of(texels[hl]) == 7:                        # relocation extension with a normal component
+        rb, rc, rd, re = (nibble_of(texels[hl + k]) for k in (1, 2, 3, 4))
+        if rb >= 0 and rc >= 0 and rd >= 0 and re == (7 ^ rb ^ rc ^ rd):
+            rel = [U[disp][i] * (rb - 8) + V[disp][i] * (rc - 8) + DIR[disp][i] * (rd - 8) for i in range(3)]
+            off = [off[i] + rel[i] for i in range(3)]
+            hl += 5
+    sh = parallax_shift([pos[i] - cur[i] + rel[i] for i in range(3)], [pos[i] + off[i] for i in range(3)], disp, texels, cam_off, hl)
     if sh is not None: off = [off[i] + sh[i] for i in range(3)]
     return off
 
-def control_texels(disp, cells, gi, gj, span=0, corrupt=False, eye=None, depth=0, wu=15, wv=15):
+def control_texels(disp, cells, gi, gj, span=0, corrupt=False, eye=None, depth=0, wu=15, wv=15, reloc=None):
     ext = cells > 15 or gi > 15 or gj > 15 or span > 15
     nib = [10, 5, 12, disp, 0 if ext else cells, gi & 15, gj & 15, span & 15]
     s = 0
@@ -139,6 +152,14 @@ def control_texels(disp, cells, gi, gj, span=0, corrupt=False, eye=None, depth=0
     if ext:
         hi = (cells >> 4) | ((gi >> 4) << 1) | ((gj >> 4) << 2) | ((span >> 4) << 3)
         nib += [cells & 15, hi, (cells & 15) ^ hi ^ 14]
+    if reloc is not None:
+        if len(reloc) > 2 and reloc[2] != 0:
+            rn = [7, reloc[0] + 8, reloc[1] + 8, reloc[2] + 8]
+        else:
+            rn = [6, reloc[0] + 8, reloc[1] + 8]
+        x = 0
+        for v in rn: x ^= v
+        nib += rn + [x]
     if eye is not None:
         pe = [3]
         for a in range(3):
@@ -306,6 +327,49 @@ for trial in range(600):
     assert err < 0.006, ("scaled picture differs from the window geometry", NAMES[disp], dn_true, got, p1, err)
     nchecked += 1
 print("parallax extension with movement along the plane normal: %d random cases (worst error %.2f mm)" % (nchecked, worst * 1000))
+
+# ---- relocation extension: a frame draws a picture in another block cell of the same face (focus mode) -----------------
+random.seed(31)
+rchecked = 0
+for trial in range(600):
+    cell = [random.randint(-200, 200) for _ in range(3)]
+    centre = [cell[i] + 0.5 for i in range(3)]
+    disp = random.randrange(6)
+    phys = random.randrange(6)
+    du, dv = random.randint(-7, 7), random.randint(-8, 7)
+    dn = random.choice((0, 0, random.randint(-8, 7)))
+    centre_t = [centre[i] + U[disp][i] * du + V[disp][i] * dv + DIR[disp][i] * dn for i in range(3)]
+    cells = random.choice((2, 6, 12, 18, 21))                                       # 18, 21: the extended grid header
+    gi, gj = random.randrange(cells), random.randrange(cells)
+    cam = [centre[i] + random.uniform(-2.0, 2.0) for i in range(3)]
+    cam_off = [f32(math.floor(cam[i]) - cam[i]) for i in range(3)]
+    use_par = random.random() < 0.6
+    eye = [cam[i] + random.uniform(-0.1, 0.1) for i in range(3)] if use_par else None
+    depth_q = random.randint(2, 15)
+    plain = control_texels(disp, cells, gi, gj, 1, eye=eye, depth=depth_q if use_par else 0)
+    moved = control_texels(disp, cells, gi, gj, 1, eye=eye, depth=depth_q if use_par else 0, reloc=(du, dv, dn))
+    for vert in VERTS:
+        w, uv = client_vertex(phys, vert)
+        world_h = [centre[i] + w[i] for i in range(3)]
+        world_t = [centre_t[i] + w[i] for i in range(3)]
+        rel_h = [f32(world_h[i] - cam[i]) for i in range(3)]
+        rel_t = [f32(world_t[i] - cam[i]) for i in range(3)]
+        oh = shader_offset(rel_h, (1.0, 1.0, 1.0, 1.0), uv, cam_off, moved)
+        ot = shader_offset(rel_t, (1.0, 1.0, 1.0, 1.0), uv, cam_off, plain)
+        assert oh is not None and ot is not None
+        ph = [world_h[i] + oh[i] for i in range(3)]
+        pt = [world_t[i] + ot[i] for i in range(3)]
+        err = max(abs(ph[i] - pt[i]) for i in range(3))
+        assert err < 2e-3 or (not use_par and err < 1e-4), ("relocated map is not where the target cell's own map would be", NAMES[disp], du, dv, dn, err)
+    rchecked += 1
+bad = control_texels(1, 6, 1, 1, 1, reloc=(2, 1))
+bad[-1] = bad[3]                                                                    # corrupt the xor of the relocation: ignored
+cam_b = [10.5, 64.5, -20.5]; co_b = [f32(math.floor(c) - c) for c in cam_b]
+rel_b = [f32(4.0 - cam_b[0]), f32(3.0 - cam_b[1]), f32(8.0 + MAP_PLANE - cam_b[2])]
+ob = shader_offset(rel_b, (1,1,1,1), (0.0, 1.0), co_b, bad)
+oz = shader_offset(rel_b, (1,1,1,1), (0.0, 1.0), co_b, control_texels(1, 6, 1, 1, 1))
+assert max(abs(ob[i] - oz[i]) for i in range(3)) < 1e-6
+print("relocation extension: %d random cases, a relocated map lands exactly where the target cell's own map would (bad xor: ignored)" % rchecked)
 cam = [10.3, 64.7, -20.1]; cam_off = [f32(math.floor(c) - c) for c in cam]
 rel_ok = [f32(4.0 - cam[0]), f32(3.0 - cam[1]), f32(8.0 + MAP_PLANE - cam[2])]
 for cells in (2, 18):

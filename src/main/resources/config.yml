@@ -45,6 +45,27 @@ render:
   # frame, which shows as a hitch. With this set, each render job switches this many maps' worth of face blocks (the middle of the
   # view first); the rest keep their old picture, still updated, until their turn. 0 = switch everything at once.
   lod-switch-spread-maps: 96
+  # FOCUS (experimental, separate from dynamic quality; upscaled boxes, needs the resource pack): when the model has shrunk to a few
+  # block cells of a face (you are close), the rest of that face's maps are idle. With this on, the picture of those cells is laid
+  # out on a finer grid and the idle frames of the face carry it (the header of their maps tells the shader where to draw them),
+  # so close up it stays sharp for about the same number of maps. Not used on dynamic boxes.
+  focus: false
+  # The finest grid focus may use: maps per block along an axis (2-31). Bounded by the frames the face has.
+  focus-max-density: 12
+  # How many block cells away from the cell it draws a frame may hang (0-7). The client drops frames that are out of view, and a frame
+  # that is far from its picture can vanish at the edge of the screen: raise it only after trying.
+  # The face behind the box is the exception along the normal: its frames lie on the line of sight through the picture, so they lend
+  # first and may hang as far as the header carries (7 cells); sideways they too stay within this reach. 0 = nothing is borrowed.
+  focus-reach: 2
+  # How fine focus makes the picture, relative to what the screen can show at the viewer's distance from the face (a 1080p screen, 70 degrees
+  # field of view: about 6 / distance maps per block). The grid follows the distance in steps, so it lags a little behind: 1.3 keeps it
+  # at least as fine as the screen shows; 1 = just enough; 1.5-2 = crisper (or a bigger screen); 0 = off: always as fine as
+  # frames allow (more maps to send for no visible gain when the viewer is not close). /glbbox opt focus detail <x|off>
+  focus-detail: 1.3
+  # The distance (blocks) at which the box's own grid (x4 = 2 maps per block, ...) looks the way you set it. Closer than that focus
+  # refines the picture only as far as keeps that look on the screen (F = box grid * this distance / the viewer's distance), never
+  # finer. Farther: the box's own grid. 0 = off: as fine as focus-detail and the frames allow. /glbbox opt focus refdist <blocks|off>
+  focus-ref-distance: 1.5
   # Supersampling per axis (1-4). 2 = 4 samples per map pixel. Higher = smoother edges/textures, slower.
   supersampling: 2
   # While the viewer moves faster than motion-speed (blocks/s), render with at most this many samples per axis
